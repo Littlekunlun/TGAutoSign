@@ -76,7 +76,9 @@ android {
 
             minifyEnabled false
 
-            signingConfig signingConfigs.release
+            if (System.getenv("TGAS_KEYSTORE") && System.getenv("TGAS_KEYSTORE_PASS")) {
+                signingConfig signingConfigs.release
+            }
 
         }
 
