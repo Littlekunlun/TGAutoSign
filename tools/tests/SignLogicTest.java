@@ -65,6 +65,7 @@ public final class SignLogicTest {
         startupCatchupTrigger();
         resolveSignMinuteTests();
         savedMsgScope();
+        randomOrderTests();
 
         System.out.println("----------------------------------------");
         System.out.println("通过 " + passed + " / 失败 " + failed.size());
@@ -1953,6 +1954,81 @@ public final class SignLogicTest {
 
         // 非法输入
         eq("want 负数→0", Integer.valueOf(SignLogic.resolveSignMinute(-1, win)[0]), Integer.valueOf(0));
+    }
+
+    /** ── 每日随机签到顺序（Fork 增强）─────────────────────────── */
+    private static void randomOrderTests() {
+        java.util.Random rng = new java.util.Random(20261226L);
+
+        // ① null / 空列表 / 单元素
+        eq("随机序·null→空", Integer.valueOf(SignLogic.randomOrderIndices(null, null, rng).length), Integer.valueOf(0));
+        List<String> empty = new ArrayList<String>();
+        eq("随机序·空列表→空", Integer.valueOf(SignLogic.randomOrderIndices(empty, "", rng).length), Integer.valueOf(0));
+        eq("随机序·applyOrder空", Integer.valueOf(SignLogic.applyOrder(empty, new int[0]).size()), Integer.valueOf(0));
+
+        List<String> one = java.util.Arrays.asList("1001_1");
+        int[] p1 = SignLogic.randomOrderIndices(one, "1001_1", rng);
+        eq("随机序·单元素长度", Integer.valueOf(p1.length), Integer.valueOf(1));
+        eq("随机序·单元素值", SignLogic.joinOrder(one, p1), "1001_1");
+
+        // ② 2 个目标：保证绝不与前一次顺序重复
+        List<String> two = java.util.Arrays.asList("A", "B");
+        for (int i = 0; i < 50; i++) {
+            int[] p = SignLogic.randomOrderIndices(two, "A,B", rng);
+            eq("随机序·2目标避开A,B#" + i, SignLogic.joinOrder(two, p), "B,A");
+            int[] q = SignLogic.randomOrderIndices(two, "B,A", rng);
+            eq("随机序·2目标避开B,A#" + i, SignLogic.joinOrder(two, q), "A,B");
+        }
+
+        // ③ 4 / 8 个目标连续模拟 200 天：无元素增删、绝不连日相同、且排列高度多样
+        List<String> four = new ArrayList<String>(java.util.Arrays.asList("101_1", "102_1", "103_1", "104_1"));
+        List<String> fourSnap = new ArrayList<String>(four);
+        String prev = "";
+        java.util.Set<String> seen = new java.util.HashSet<String>();
+        boolean anyRepeat = false;
+        boolean multisetOk = true;
+        for (int day = 0; day < 200; day++) {
+            int[] ord = SignLogic.randomOrderIndices(four, prev, rng);
+            List<String> reordered = SignLogic.applyOrder(four, ord);
+            String cur = SignLogic.joinOrder(four, ord);
+            if (!prev.isEmpty() && prev.equals(cur)) anyRepeat = true;
+            if (reordered.size() != four.size() || !reordered.containsAll(four)) multisetOk = false;
+            seen.add(cur);
+            prev = cur;
+        }
+        tru("随机序·4目标200天不修改入参", four.equals(fourSnap));
+        tru("随机序·4目标200天元素完整无重复", multisetOk);
+        tru("随机序·4目标200天绝不连续两天相同", !anyRepeat);
+        tru("随机序·4目标200天真随机多样性(>=15种排列)", seen.size() >= 15);
+
+        // ④ 昨日列表与今日列表增删变化：仍正常运行且保留全部今日元素
+        List<String> changed = java.util.Arrays.asList("201_1", "202_1", "203_1", "204_1", "205_1");
+        int[] pChg = SignLogic.randomOrderIndices(changed, "999_1,888_1", rng);
+        List<String> rChg = SignLogic.applyOrder(changed, pChg);
+        tru("随机序·跨日增删目标后元素完整", rChg.size() == 5 && rChg.containsAll(changed));
+
+        // ⑤ 边界：全相同 ID 不死循环；部分重复 ID 仍避开 prev
+        List<String> same = java.util.Arrays.asList("X", "X");
+        eq("随机序·全同ID安全返回", Integer.valueOf(SignLogic.randomOrderIndices(same, "X,X", rng).length), Integer.valueOf(2));
+        List<String> partDup = java.util.Arrays.asList("A", "A", "B");
+        for (int i = 0; i < 30; i++) {
+            int[] pd = SignLogic.randomOrderIndices(partDup, "A,A,B", rng);
+            tru("随机序·部分重复仍避开prev#" + i, !"A,A,B".equals(SignLogic.joinOrder(partDup, pd)));
+        }
+
+        // ⑥ rng==null 使用内置 SecureRandom 不抛异常
+        int[] pSec = SignLogic.randomOrderIndices(four, prev, null);
+        tru("随机序·rng=null兜底SecureRandom", pSec.length == 4 && !prev.equals(SignLogic.joinOrder(four, pSec)));
+
+        // ⑦ 极端固定输出 RNG 触发兜底交换，仍保证 != prev
+        java.util.Random stuckRng = new java.util.Random() {
+            @Override public int nextInt(int bound) { return 0; }
+        };
+        List<String> three = java.util.Arrays.asList("A", "B", "C");
+        // 当 nextInt 恒返回 0 时，Fisher-Yates 每次把 [0,1,2] 变成 [1,2,0] → "B,C,A"
+        int[] pStuck = SignLogic.randomOrderIndices(three, "B,C,A", stuckRng);
+        String stuckOut = SignLogic.joinOrder(three, pStuck);
+        tru("随机序·极端碰撞兜底交换必不等于prev", !"B,C,A".equals(stuckOut) && pStuck.length == 3);
     }
 
 

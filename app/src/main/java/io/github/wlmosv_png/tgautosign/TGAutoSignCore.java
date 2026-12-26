@@ -267,6 +267,7 @@ public final class TGAutoSignCore {
     private TextView logStat;
 
     private final Random random = new Random();
+    private final java.security.SecureRandom orderRandom = new java.security.SecureRandom();
     private int DAILY_CAP = 60;                  // 每账号每日动作上限（防风控），/jmb 设置里可改
     private volatile long lastPaceAt = 0L;        // 连发节奏锁（jitter 用）
     private String WAKE_CMD = "";
@@ -4194,7 +4195,7 @@ public final class TGAutoSignCore {
             "signed_at_", "miss_at_", "peerkind_",
             "frozen_", "snooze_", "pendcfm_", "pendcfm_day_", "pendcfm_note_", "pendcfm_result_", "title_",
             "fail_streak_", "fail_laststamp_", "fail_alert_", "fail_date_",
-            "timer_plan_", "unknown_reply", "sign_days", "streak", "last_sign_date",
+            "timer_plan_", "unknown_reply", "sign_days", "streak", "last_sign_date", "last_sign_order",
             "panelstale_", "panelstale_day_", "silent_", "silent_day_",
             "fails_today_", "fails_day_", "permfail_"};
 
@@ -8562,8 +8563,10 @@ public final class TGAutoSignCore {
         List<Map<String, Object>> list = new ArrayList<>();
         loadTargetsInto(prefix, list);
         int total = list.size();
+        // 先真随机打乱扫描序（避免触及 DAILY_CAP 时固定饿死尾部目标），筛出本轮待发后再按活跃集合避重洗牌
+        list = shuffleTargetsDifferent(prefix, list, false);
         // 先筛出本轮要发的目标（沿用全部跳过判断），再主线程按随机间隔逐个发送，避免同时发出
-        final List<Map<String, Object>> todo = new ArrayList<>();
+        List<Map<String, Object>> todo = new ArrayList<>();
         for (Map<String, Object> m : list) {
             long dialogId = entryDid(m);
             String id = entryId(m);
@@ -8614,6 +8617,7 @@ public final class TGAutoSignCore {
                 jlog("trySignAll 异常 " + dialogId + " : " + t);
             }
         }
+        todo = shuffleTargetsDifferent(prefix, todo, true);
         final int fAccount = account;
         // 重构 1.6.1：这一批发送是**逐个 postDelayed**（间隔 3~10 秒），
         // 期间用户可能切号 —— 用捕获的 Ctx 而非执行时读账号。
@@ -18117,6 +18121,34 @@ public final class TGAutoSignCore {
         return -1;
     }
 
+    /**
+     * 为目标列表生成真随机执行顺序；存在 ≥2 个目标时确保不同于上次保存的顺序，
+     * 并按需将本次顺序落盘供次日避重（不修改入参列表，不改动设置中的目标存储顺序）。
+     */
+    private List<Map<String, Object>> shuffleTargetsDifferent(
+            String prefix, List<Map<String, Object>> targets, boolean persistOrder) {
+        if (targets == null || targets.size() <= 1) return targets;
+        try {
+            List<String> ids = new ArrayList<String>(targets.size());
+            for (Map<String, Object> m : targets) ids.add(entryId(m));
+            String prev = "";
+            if (prefix != null) {
+                try { prev = prefs.getString(Keys.lastSignOrder(prefix), ""); } catch (Throwable ignored) {}
+            }
+            int[] perm = SignLogic.randomOrderIndices(ids, prev, orderRandom);
+            List<Map<String, Object>> out = SignLogic.applyOrder(targets, perm);
+            if (persistOrder && prefix != null && out.size() >= 2) {
+                try {
+                    prefs.edit().putString(Keys.lastSignOrder(prefix), SignLogic.joinOrder(ids, perm)).apply();
+                } catch (Throwable _eSO) { noteSwallowed("shuffleTargetsDifferent", _eSO); }
+            }
+            return out;
+        } catch (Throwable t) {
+            noteSwallowed("shuffleTargetsDifferent", t);
+            return targets;
+        }
+    }
+
     private void ensureTimerPlan(String prefix) {
         try {
             String key = timerPlanKey(prefix);
@@ -18180,6 +18212,8 @@ public final class TGAutoSignCore {
                     }
                 } catch (Throwable _ef) { noteSwallowed("ensureTimerPlan.fixed", _ef); }
             }
+            // 每日真随机打乱非固定时刻目标顺序（避开昨日顺序；单目标固定时刻 fixed 保持原样）
+            todo = shuffleTargetsDifferent(prefix, todo, true);
             int nTodo = todo.size();
             // 注意：fixed 非空时即使 nTodo==0 也要继续走到写盘，不能 return
             if (nTodo <= 0 && arr.length() == 0) return;
@@ -18218,7 +18252,7 @@ public final class TGAutoSignCore {
                     + " 首 " + hhmm(arr.optJSONObject(0).optInt("min"))
                     + " 末 " + hhmm(arr.optJSONObject(arr.length() - 1).optInt("min"))
                     + (cross ? " 跨天" : "")
-                    + "）");
+                    + " · 随机顺序）");
         } catch (Throwable t) {
             logException("[定时] 生成时刻表", t);
         }
@@ -18331,6 +18365,7 @@ public final class TGAutoSignCore {
                 logd("[定时] 今日剩余时段不足，" + missing.size() + " 个新目标交给补签通道");
                 return;
             }
+            missing = shuffleTargetsDifferent(prefix, missing, false);
             int n = missing.size();
             int idx = 0;
             for (Map<String, Object> m : missing) {
@@ -27623,15 +27658,27 @@ public final class TGAutoSignCore {
                 String fPrefix = accountPrefix();
                 ensureTimerPlan(fPrefix);
                 List<Map<String, Object>> plan = timerPlan(fPrefix);
-                // 计划时刻 id -> HH:MM
+                // 计划时刻 id -> HH:MM / 分钟值（供页面按今日实际随机顺序展示）
                 java.util.Map<String, String> minById = new java.util.HashMap<>();
+                final java.util.Map<String, Integer> minIntById = new java.util.HashMap<>();
                 for (Map<String, Object> m : plan) {
                     int mn = ((Number) m.get("min")).intValue();
-                    minById.put(String.valueOf(m.get("id")), String.format("%02d:%02d", mn / 60, mn % 60));
+                    String pid = String.valueOf(m.get("id"));
+                    minById.put(pid, String.format("%02d:%02d", mn / 60, mn % 60));
+                    minIntById.put(pid, Integer.valueOf(mn));
                 }
                 List<Map<String, Object>> all = new ArrayList<>();
                 loadTargetsInto(fPrefix, all);
                 if (all.isEmpty()) { toast("还没有签到目标"); return; }
+                Collections.sort(all, new Comparator<Map<String, Object>>() {
+                    @Override public int compare(Map<String, Object> a, Map<String, Object> b) {
+                        Integer ma = minIntById.get(entryId(a));
+                        Integer mb = minIntById.get(entryId(b));
+                        int ia = ma != null ? ma.intValue() : Integer.MAX_VALUE;
+                        int ib = mb != null ? mb.intValue() : Integer.MAX_VALUE;
+                        return ia < ib ? -1 : (ia > ib ? 1 : 0);
+                    }
+                });
 
                 LinearLayout pl = new LinearLayout(act);
                 pl.setOrientation(LinearLayout.VERTICAL);

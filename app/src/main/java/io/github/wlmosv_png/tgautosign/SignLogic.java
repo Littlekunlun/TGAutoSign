@@ -4587,4 +4587,89 @@ public final class SignLogic {
         int h = min / 60, m = min % 60;
         return m == 0 ? (h + " 小时") : (h + " 小时 " + m + " 分");
     }
+
+    // ─────────────────── 每日随机签到顺序（Fork 增强）───────────────────
+
+    /**
+     * 按给定索引序把目标 ID 拼成逗号分隔的顺序指纹，用于与前一次顺序比对。
+     */
+    public static String joinOrder(List<String> ids, int[] order) {
+        if (ids == null || order == null || order.length == 0) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < order.length; i++) {
+            int idx = order[i];
+            if (idx < 0 || idx >= ids.size()) continue;
+            if (sb.length() > 0) sb.append(',');
+            String s = ids.get(idx);
+            sb.append(s == null ? "" : s);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 生成目标列表的**真随机**执行索引序，并在存在 ≥2 个不同 ID 时保证不同于上一次顺序。
+     *
+     * 规则：
+     *   ① 0 或 1 个目标 → 原样返回。
+     *   ② ≥2 个目标 → Fisher-Yates 无偏洗牌（rng 为 null 时自动使用 SecureRandom）。
+     *   ③ 若传入 prevOrderCsv 且洗牌结果恰好撞上上次顺序：最多重试 8 次以保持对其余排列的均匀分布；
+     *      若仍撞上（如 n=2 或极端碰撞），将第 0 位与首个不同 ID 的位置交换，确保必不重复。
+     *   ④ 不修改入参 ids。
+     */
+    public static int[] randomOrderIndices(List<String> ids, String prevOrderCsv, java.util.Random rng) {
+        if (ids == null || ids.isEmpty()) return new int[0];
+        int n = ids.size();
+        int[] perm = new int[n];
+        for (int i = 0; i < n; i++) perm[i] = i;
+        if (n == 1) return perm;
+
+        java.util.Random r = (rng != null) ? rng : new java.security.SecureRandom();
+        boolean hasDistinct = false;
+        String first = ids.get(0);
+        for (int i = 1; i < n; i++) {
+            String cur = ids.get(i);
+            if (first == null ? cur != null : !first.equals(cur)) {
+                hasDistinct = true;
+                break;
+            }
+        }
+
+        boolean avoidPrev = hasDistinct && prevOrderCsv != null && prevOrderCsv.length() > 0;
+        int maxTries = avoidPrev ? 8 : 1;
+        for (int attempt = 0; attempt < maxTries; attempt++) {
+            for (int i = n - 1; i > 0; i--) {
+                int j = r.nextInt(i + 1);
+                int tmp = perm[i];
+                perm[i] = perm[j];
+                perm[j] = tmp;
+            }
+            if (!avoidPrev || !prevOrderCsv.equals(joinOrder(ids, perm))) {
+                return perm;
+            }
+        }
+
+        String head = ids.get(perm[0]);
+        for (int k = 1; k < n; k++) {
+            String cur = ids.get(perm[k]);
+            if (head == null ? cur != null : !head.equals(cur)) {
+                int tmp = perm[0];
+                perm[0] = perm[k];
+                perm[k] = tmp;
+                break;
+            }
+        }
+        return perm;
+    }
+
+    /**
+     * 按给定索引序返回新列表（不修改原列表）。
+     */
+    public static <T> List<T> applyOrder(List<T> items, int[] order) {
+        List<T> out = new ArrayList<T>();
+        if (items == null || order == null) return out;
+        for (int idx : order) {
+            if (idx >= 0 && idx < items.size()) out.add(items.get(idx));
+        }
+        return out;
+    }
 }

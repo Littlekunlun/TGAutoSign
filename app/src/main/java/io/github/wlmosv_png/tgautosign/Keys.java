@@ -182,6 +182,8 @@ public final class Keys {
     public static String signDays(String p)     { return p + "sign_days"; }
     public static String streak(String p)       { return p + "streak"; }
     public static String lastSignDate(String p) { return p + "last_sign_date"; }
+    /** 最近一次随机签到的目标 ID 顺序指纹（逗号分隔），用于确保次日顺序不重复。 */
+    public static String lastSignOrder(String p){ return p + "last_sign_order"; }
     public static String timerPlan(String p, String day) { return p + "timer_plan_" + day; }
     /** 账号是否参与自动签到。 */
     public static String enabled(int acc)       { return "acc" + acc + "_enabled"; }
