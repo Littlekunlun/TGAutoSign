@@ -48,10 +48,9 @@ public final class UpdateChecker {
      *  用来区分"装了修复版"和"装了原始 1.5.7"——两者版本号相同。 */
     public static final String PATCH_TAG = "";
 
-    /** 依次尝试：官方镜像仓库（release 资产带 APK）→ 源码仓库 */
+    /** 检查更新源：指向个人 Fork 仓库的 Releases */
     private static final String[][] REPOS = {
-            {"Xposed-Modules-Repo", "io.github.wlmosv_png.tgautosign"},
-            {"wlmosv-png", "TGAutoSign"}
+            {"Littlekunlun", "TGAutoSign"}
     };
     private static final String UA = "TGAutoSign/" + VERSION_NAME + " (LSPosed module; wlmosv)";
     private static final String PREFS = "tg_autosign_update";
