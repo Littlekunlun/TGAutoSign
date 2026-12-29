@@ -273,6 +273,8 @@ public final class TGAutoSignCore {
     private final java.security.SecureRandom orderRandom = new java.security.SecureRandom();
     private int DAILY_CAP = 60;                  // 每账号每日动作上限（防风控），/jmb 设置里可改
     private volatile long lastPaceAt = 0L;        // 连发节奏锁（jitter 用）
+    /** 上一次「认领/发出」的时刻。2026-12-29 新增：跨 Doze 的发送节奏闸（见 SignLogic.claimEmitSlot）。 */
+    private volatile long lastEmitAt = 0L;
     private String WAKE_CMD = "";
     private String WINDOW = "";
     private boolean TIMER_ENABLED = false;       // 定时签到模式：开=只在窗口内按当日时刻表逐个签 / 关=全天自动补签
@@ -699,6 +701,9 @@ public final class TGAutoSignCore {
         if (k.contains("sign") || k.contains("primary") || k.contains("ok")) return Theme.termGreen(c);
         if (k.contains("del") || k.contains("clear") || k.contains("remove") || k.contains("danger")) return Theme.termPink(c);
         if (k.contains("warn")) return Theme.termAmber(c);
+        // 2026-12-29：排除/屏蔽类入口用琥珀 —— 它的语义是「要留意、会被我拦掉」，
+        // 既不是破坏性（粉）也不是普通配置（青）。跟「删除目标」的粉要分开。
+        if (k.contains("exclude") || k.contains("block")) return Theme.termAmber(c);
         return Theme.termCyan(c);
     }
 
@@ -1352,6 +1357,65 @@ public final class TGAutoSignCore {
     private LinearLayout roundProbBox = null;
     private Object roundProbDlg = null;
 
+    /**
+     * 打开某个目标的 Telegram 会话界面（2026-12-29）。
+     *
+     * 为什么要这个：用户看「卡住的目标 / 待处理」列表时，最自然的下一个动作是
+     * 「去那个 bot 的会话里看一眼到底怎么回事」—— 现在只能自己翻聊天列表找。
+     *
+     * 做法（按可靠性降序）：
+     *   ① username → https://t.me/<username>（ACTION_VIEW）
+     *      零反射、任何客户端都通，且失败时系统会提示「没有应用可打开」。
+     *   ② 没有 username 时用 tg://openmessage?user_id=<did>（部分客户端支持）。
+     *   ③ 都不行 → toast 提示，不静默。
+     *
+     * 为什么不用 startActivity 直接启 ChatActivity：
+     *   官方 13.2+ 把 org.telegram.ui.ChatActivity 混淆成 vn，第三方客户端更是
+     *   各不相同（见 TGAutoSignEntry 的注释）—— 拿类名会「时灵时不灵」，
+     *   反而给用户「点了没反应」的坏印象。
+     */
+    private void openTargetChat(long did, String id) {
+        try {
+            String uname = null;
+            try { uname = botUsername(did); } catch (Throwable ignored) {}
+            if (uname == null || uname.length() == 0) {
+                // 兜底：条目里存过的 uname_（botUsername 拿不到时它可能还在）
+                try {
+                    int acc = currentAccount();
+                    if (id != null && id.length() > 0) {
+                        String v = prefs.getString("acc" + acc + "_uname_" + id, "");
+                        if (v != null && v.length() > 0 && !"null".equals(v)) uname = v;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            // 2026-12-29 修（用户反馈「跳浏览器了」）：
+            //   原来优先 https://t.me/<username> → 系统把它当普通网址，
+            //   弹出浏览器选择器（用户：「我有打开浏览器的时间手动打开也够了」）。
+            //   正确做法是走 **Telegram 自己的 tg:// scheme** —— 宿主 manifest 里
+            //   有 <data android:scheme="tg"/> 的 intent-filter，所以它会被
+            //   Telegram 直接接住、在应用内打开会话，不会离开 TG。
+            //   优先级：tg://openmessage?user_id=<did>（有 did 就能用，最稳）
+            //         → tg://resolve?domain=<uname>（did 拿不到时）
+            //         → https://t.me/<uname>（最后兜底）
+            String url = null;
+            if (did > 0) {
+                url = "tg://openmessage?user_id=" + did;
+            } else if (uname != null && uname.length() > 0) {
+                url = "tg://resolve?domain=" + uname;
+            }
+            if (url == null) { toast(Lang.tr("没有这个 bot 的用户名，打不开会话")); return; }
+            android.content.Intent i = new android.content.Intent(
+                    android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url));
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            appContext.startActivity(i);
+            jlog("[界面] 打开目标会话 did=" + did + " url=" + url);
+        } catch (Throwable t) {
+            // 没有能处理这个 URL 的应用（或客户端不支持 tg://）→ 明确告诉用户
+            toast(Lang.tf("打不开会话：{0}", String.valueOf(t)));
+            jlog("[界面] 打开目标会话失败 did=" + did + " err=" + t);
+        }
+    }
+
     /** 只渲染「卡住的目标」列表内容到给定容器（可反复调用，不产生新窗口）。 */
     private void renderRoundProblems(final LinearLayout box, final Activity act,
                                      final String prefix, final String accName) {
@@ -1386,6 +1450,13 @@ public final class TGAutoSignCore {
                 card.setBackground(termBorder(act, Theme.termCard(act),
                         Theme.withAlpha(Theme.termAmber(act), 0x33)));
 
+                // 2026-12-29：标题行改成「名字 + 右侧 ›」可点击 → 直接跳到该 bot 的
+                // 会话界面（用户要求：有问题时能一键去看它到底怎么回事）。
+                LinearLayout titleRow = new LinearLayout(act);
+                titleRow.setOrientation(LinearLayout.HORIZONTAL);
+                titleRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                titleRow.setBackground(controlBg(act, 0x00000000));   // 无水波纹也保留可点反馈
+
                 TextView t1 = new TextView(act);
                 t1.setTextSize(Theme.TS_SUBTITLE);
                 t1.setTextColor(Theme.termTxt(act));
@@ -1393,7 +1464,18 @@ public final class TGAutoSignCore {
                 t1.setSingleLine(true);
                 t1.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 t1.setText(targetTitle(rs.did));
-                card.addView(t1);
+                titleRow.addView(t1, new LinearLayout.LayoutParams(0, -2, 1f));
+
+                TextView goChat = new TextView(act);
+                goChat.setTextSize(Theme.TS_CAPTION);
+                goChat.setTextColor(Theme.termCyan(act));
+                goChat.setTypeface(Theme.mono());
+                goChat.setText(Lang.tr("打开会话 ›"));
+                goChat.setPadding(dp(8), dp(2), dp(2), dp(2));
+                titleRow.addView(goChat, new LinearLayout.LayoutParams(-2, -2));
+
+                titleRow.setOnClickListener(v -> openTargetChat(rs.did, rs.id));
+                card.addView(titleRow);
 
                 TextView t2 = new TextView(act);
                 t2.setTextSize(Theme.TS_CAPTION);
@@ -2345,6 +2427,8 @@ public final class TGAutoSignCore {
         try { migrateAccountConfigs(); } catch (Throwable ignored) {}   // 全局默认 → 各账号（老用户不丢设置）
         try { sweepOrphanEntryKeys(); } catch (Throwable ignored) {}    // 清掉历史遗留的孤儿状态键
         try { sweepStalePendingConfirm(); } catch (Throwable ignored) {} // 清掉跨天残留的「待确认」
+        try { sweepLegacyKeys(); } catch (Throwable ignored) {}             // 清掉被舍弃的旧版本遗留键
+        try { lastPendingSweepDay = todayStr(); } catch (Throwable ignored) {}   // 启动已跑过，记账避免心跳空跑
         registerNetworkReceiver();
         registerActivityListener();
         mainHandler.postDelayed(() -> {
@@ -2388,6 +2472,26 @@ public final class TGAutoSignCore {
         mainHandler.postDelayed(new Runnable(){ public void run(){ try{ if(!prefs.getBoolean("jmb_tut_seen",false)){ prefs.edit().putBoolean("jmb_tut_seen",true).apply(); toast("输入 /jmb 打开管理面板 · /jmb help 查看教程"); } }catch(Throwable ignored){} } }, 4000L);
     }
 
+
+    /**
+     * 自愈就绪后重新计算并落一条适配状态（2026-12-03 新增，Telegram 13.4.2 兼容修复）。
+     *
+     * <p>为什么需要：{@code start()} 里那条「宿主版本未适配 —— 数据与事件功能已停用」
+     * 是在符号还没解析出来时打的，**永远不会被重算**。用户在 /jmb 运行日志里
+     * 看到的就是这条陈旧的「未适配」，即使自愈后来成功了也一样 ——
+     * 于是以为模块坏了，实际只是没刷新。
+     */
+    void refreshAdaptation() {
+        try {
+            boolean ok = Hosts.isAdapted();
+            jlogForce("宿主适配(自愈后重算): " + Hosts.adaptationStatus(false)
+                    + " · " + HostSymbols.summaryLine());
+            if (ok) {
+                jlogForce("[恢复] 宿主符号已就绪：会话列表 / Peer 解析 / 账号识别 / 回复判定已启用。");
+                try { enqueueTry("自愈就绪"); } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+    }
 
     /**
      * 停止本实例的后台工作（热重载 / 模块卸载时调用）。
@@ -2772,7 +2876,11 @@ public final class TGAutoSignCore {
             //
             // 现在加一条硬条件：**该槽位在模块 prefs 里真的有数据**才算数。
             // 这既准确又与"目标/统计"三处口径一致。
-            int n = Math.max(activatedAccounts(), 12);
+            // 2026-12-01：扫描上界必须钳住。
+            //   旧写法 Math.max(activatedAccounts(), 12) 在宿主虚报（真机见过 22）时
+            //   会把 0..21 全扫一遍，每个都去 prefs 查键 —— 既慢又给「幽灵槽」留机会。
+            //   上界统一用 SignLogic.ACCOUNT_SCAN_MAX（与值域校验同一个数）。
+            int n = Math.max(Math.min(activatedAccounts(), SignLogic.ACCOUNT_SCAN_MAX), 12);
             java.util.List<Integer> list = new java.util.ArrayList<>();
             for (int i = 0; i < n; i++) {
                 // 2026-11-12 P0：**先按「有目标」收口**。
@@ -2815,9 +2923,26 @@ public final class TGAutoSignCore {
         } catch (Throwable t) {
             noteSwallowed("scanAccountSlots-isValidAccount", t);
         }
-        int n = Math.max(1, activatedAccounts());
-        int[] arr = new int[n];
-        for (int i = 0; i < n; i++) arr[i] = i;
+        // 2026-12-01（最后一道兜底，必须最保守）：
+        //   旧写法直接按 activatedAccounts() 造 0..n-1 —— 宿主虚报 22 就会造出
+        //   22 个「账号」，界面显示一堆空账号、统计全乱（用户原话「越弄账号越多」）。
+        //   现在：① 钳到 ACCOUNT_SCAN_MAX；② 只保留 prefs 里**真有数据**的槽位；
+        //   ③ 一个都没有时退回「当前账号」这一个。
+        // 用 TreeSet 而不是 List：槽位表**必须去重且升序**。
+        //   重复槽位会让 accountStats 把同一批目标计两次（「各目标」条数与名字对不上），
+        //   乱序会让界面「账号1/账号2」的显示序号与真实槽位错位。
+        java.util.TreeSet<Integer> keep = new java.util.TreeSet<>();
+        int n = Math.min(Math.max(1, activatedAccounts()), SignLogic.ACCOUNT_SCAN_MAX);
+        for (int i = 0; i < n; i++) {
+            if (slotHasModuleData(i) || slotHasTargets(i)) keep.add(Integer.valueOf(i));
+        }
+        if (keep.isEmpty()) {
+            int cur = currentAccount();
+            keep.add(Integer.valueOf(SignLogic.plausibleAccountValue(cur) ? cur : 0));
+        }
+        int[] arr = new int[keep.size()];
+        int k = 0;
+        for (Integer v : keep) arr[k++] = v.intValue();
         return arr;
     }
 
@@ -2885,11 +3010,14 @@ public final class TGAutoSignCore {
 
     /** 真实索引 -> 界面序号（1-based）。 */
     private int displayIndexOf(int slot) {
-        int[] slots = accountSlots();
-        for (int i = 0; i < slots.length; i++) {
-            if (slots[i] == slot) return i + 1;
-        }
-        return slot + 1;
+        // 2026-12-01 修：旧实现在查不到时 `return slot + 1`，
+        //   越界索引（真机实测读到 21）被渲染成「账号22」——
+        //   用户看到不存在的账号号，真实登录的账号2 反而不显示。
+        //   现在：有槽位表且不在其中 → DISPLAY_OUT_OF_RANGE，由 accountLabel 显示「账号?」。
+        int disp = SignLogic.resolveDisplayIndex(accountSlots(), slot);
+        if (disp == SignLogic.DISPLAY_OUT_OF_RANGE) return SignLogic.DISPLAY_OUT_OF_RANGE;
+        if (disp == SignLogic.DISPLAY_NO_SLOT_TABLE) return slot + 1;   // 无表时兼容旧行为
+        return disp;
     }
 
     /** 界面序号（1-based）-> 真实索引，越界回 -1。 */
@@ -2915,7 +3043,12 @@ public final class TGAutoSignCore {
      * 显示时换算成界面序号，所以 selectedAccount 读到 7/9 时显示的是「账号2/3」而不是「账号8/10」。
      */
     private String accountLabel(int acc) {
-        return Lang.tf("账号{0}", displayIndexOf(acc));
+        int disp = displayIndexOf(acc);
+        // 2026-12-01：越界索引不再伪造序号（旧版会显示「账号22」）。
+        //   显示「账号?」既诚实又不误导——用户一眼看出是宿主给的索引异常，
+        //   而不是以为真的多出一个账号。
+        if (disp == SignLogic.DISPLAY_OUT_OF_RANGE) return Lang.tf("账号{0}", "?");
+        return Lang.tf("账号{0}", disp);
     }
 
     /** 沿继承链向上查找字段（宿主的字段常声明在父类）。 */
@@ -3475,7 +3608,7 @@ public final class TGAutoSignCore {
                 }
                 final java.io.File dir = logDir();
                 final String day = dayStr();
-                LOG_IO.execute(new Runnable() { @Override public void run() { appendDisk(dir, day, batch); } });
+                LOG_IO.execute(new Runnable() { @Override public void run() { LogRotation.appendDisk(dir, day, batch); } });
             } catch (Throwable ignored) {}
         }
 
@@ -3518,7 +3651,7 @@ public final class TGAutoSignCore {
                         diskFlushAt = now;
                         final java.io.File dir = logDir();
                         final String day = dayStr();
-                        LOG_IO.execute(new Runnable() { @Override public void run() { appendDisk(dir, day, batch); } });
+                        LOG_IO.execute(new Runnable() { @Override public void run() { LogRotation.appendDisk(dir, day, batch); } });
                     }
                 }
             } catch (Throwable ignored) {}
@@ -3596,58 +3729,6 @@ public final class TGAutoSignCore {
                 if (d != null && !d.exists()) d.mkdirs();
                 return d;
             } catch (Throwable t) { return null; }
-        }
-
-        /**
-         * 按天落盘：run-YYYYMMDD.log；单文件超 512KB 后加 -1/-2 后缀；最多保留 7 天。
-         * 跨天排查直接开对应日期文件，不再是一锅粥。
-         */
-        private static void appendDisk(java.io.File dir, String day, List<String> batch) {
-            try {
-                if (dir == null || batch == null || batch.isEmpty()) return;
-                java.io.File cur = new java.io.File(dir, "run-" + day + ".log");
-                if (cur.length() > 512L * 1024L) {
-                    for (int i = 3; i >= 1; i--) {
-                        java.io.File old = new java.io.File(dir, "run-" + day + "-" + i + ".log");
-                        if (!old.exists()) continue;
-                        if (i == 3) old.delete();
-                        else old.renameTo(new java.io.File(dir, "run-" + day + "-" + (i + 1) + ".log"));
-                    }
-                    cur.renameTo(new java.io.File(dir, "run-" + day + "-1.log"));
-                }
-                StringBuilder sb = new StringBuilder();
-                for (String s : batch) sb.append(s).append('\n');
-                java.io.FileOutputStream os = new java.io.FileOutputStream(cur, true);
-                os.write(sb.toString().getBytes("UTF-8"));
-                os.close();
-                Diag.noteWriteOk();
-                pruneLogs(dir);
-            } catch (Throwable t) {
-                // 2026-11-08 F6：磁盘写失败必须可观察，不能静默假装成功
-                Diag.noteWriteFailure();
-            }
-        }
-
-        /** 只保留最近 7 天的日志文件。 */
-        private static void pruneLogs(java.io.File dir) {
-            try {
-                java.io.File[] fs = dir.listFiles();
-                if (fs == null || fs.length <= 7) return;
-                java.util.List<java.io.File> logs = new java.util.ArrayList<java.io.File>();
-                for (java.io.File f : fs) {
-                    String n = f.getName();
-                    if (f.isFile() && isLogFileName(n)) logs.add(f);
-                }
-                if (logs.size() <= 7) return;
-                java.util.Collections.sort(logs, new java.util.Comparator<java.io.File>() {
-                    @Override public int compare(java.io.File a, java.io.File b) {
-                        return a.getName().compareTo(b.getName());
-                    }
-                });
-                for (int i = 0; i + 7 < logs.size(); i++) {
-                    try { logs.get(i).delete(); } catch (Throwable ignored) {}
-                }
-            } catch (Throwable ignored) {}
         }
 
         /** 内存与落盘历史合并（按整行文本去重），供日志页与导出使用 */
@@ -3819,10 +3900,13 @@ public final class TGAutoSignCore {
                     loadTargetsLocked();
                     // 账号级配置随账号重载（否则切号后仍用上一个账号的 window/timer/...）
                     try { reloadAccountConfig(); } catch (Throwable ignored) {}
+                    // 2026-12-01：两个数分开写清楚，避免「已登录=4」被当成真实账号数。
+                    //   真实槽位（accountSlots）才是本模块认的账号；宿主报的数只作诊断。
                     jlog("账号跟随: acc" + cur + "（" + accountLabel(cur) + "）"
                          + "，当前目标 " + targets.size() + " 个"
                          + "，selectedAccount=" + lastRawAccount
-                         + "，已登录=" + activatedAccounts());
+                         + "，真实槽位=" + accountSlots().length + "个"
+                         + "，宿主报数=" + activatedAccounts());
                 }
                 return;
             }
@@ -5560,7 +5644,7 @@ public final class TGAutoSignCore {
                         loadTargets();
                         logs("[群签到] 已添加 " + did + " 指令=" + cmd + (ttl.isEmpty() ? "" : " 备注=" + ttl));
                         toast("已添加群签到目标");
-                        toastAfterSign(sendSign(m, currentAccount()), m, true);
+                        toastAfterSign(sendSign(m, currentAccount(), true), m, true);
                     } catch (Throwable t) { toast(Lang.tf("添加失败: {0}", t)); }
                 }
             });
@@ -5885,6 +5969,14 @@ public final class TGAutoSignCore {
                 case SignLogic.SKIP_ACCOUNT_DISABLED:
                     toast(Lang.tf("「{0}」所在账号已停用，未发送；如需签到请先在账号一览里启用", nm));
                     break;
+                // 2026-12-13 修复：这两个码此前**没有分支**，会掉进下面的 default，
+                // 于是发送被拦（根本没发出去）却提示「已发起签到」—— 文案与事实相反。
+                case SignLogic.SKIP_PENDING_CONFIRM:
+                    toast(Lang.tf("「{0}」待确认，未发送；请点「重试一次」或「确认已签」处置", nm));
+                    break;
+                case SignLogic.SKIP_SEND_ATTEMPTS_EXHAUST:
+                    toast(Lang.tf("「{0}」今日发送次数已达上限，未发送；请点「重试一次」清计数后重发", nm));
+                    break;
                 default:
                     toast(Lang.tr("已发起签到，结果见提示/日志"));
                     break;
@@ -6138,8 +6230,8 @@ public final class TGAutoSignCore {
         final boolean alreadySigned = stateStore.isSignedToday(accountPrefix(), id);
         Button sBtn = menuItem(act, b, "bolt",
                 alreadySigned ? "今日已签 · 重新签" : "立即签到",
-                alreadySigned ? "今天已判定成功；再点是重新发送一次" : null, 1);
-        sBtn.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){ toastAfterSign(sendSign(m, currentAccount()), m); } });
+                alreadySigned ? "今天已判定成功；再点重发，当日次数用尽时请用「重试一次」" : null, 1);
+        sBtn.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){ toastAfterSign(sendSign(m, currentAccount(), true), m); } });
 
         // ── 组 2：设置 ─────────────────────────────────────────────
         menuGroup(b, act, "设置", Theme.termCyan(act));
@@ -6180,15 +6272,15 @@ public final class TGAutoSignCore {
             if (_needsAction) {
                 final long _pd = entryDid(m);
                 final String _pi = entryId(m);
-                Button pk = menuItem(act, b, "warn", "确认已签", "待确认", 0);
+                Button pk = menuItem(act, b, "warn", "确认已签", "需处置", 0);
                 pk.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
                     pendConfirmAsSigned(_pp, _pi, _pd); dismissOne(entryActionsDlg[0]); showList(act);
                 } });
-                Button pr2 = menuItem(act, b, "refresh", "重试一次", "待确认", 0);
+                Button pr2 = menuItem(act, b, "refresh", "重试一次", "需处置", 0);
                 pr2.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
                     pendConfirmRetry(_pp, _pi, _pd); dismissOne(entryActionsDlg[0]); showList(act);
                 } });
-                Button pi2 = menuItem(act, b, "x", "忽略今天", "待确认", 0);
+                Button pi2 = menuItem(act, b, "x", "忽略今天", "需处置", 0);
                 pi2.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
                     pendConfirmIgnoreToday(_pp, _pi, _pd); dismissOne(entryActionsDlg[0]); showList(act);
                 } });
@@ -6197,7 +6289,7 @@ public final class TGAutoSignCore {
                 // 否则只能等下一轮调度，或者去账号一览绕一圈。
                 if (_rc0 == SignLogic.R_FAILED || isPendingFresh(_pp, _eid0)
                         || sentButStale(_pp, _eid0) || _giveUp || _backoff) {
-                    Button rb2 = menuItem(act, b, "bolt", "我已进群发过消息，重发", "清掉失败计数后立即重试", 0);
+                    Button rb2 = menuItem(act, b, "bolt", "清计数重发", "清掉失败与当日发送计数后立即重试", 0);
                     rb2.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
                         try {
                             // 清掉「今天已达上限」与归类，否则会被闸门拦住
@@ -6219,8 +6311,15 @@ public final class TGAutoSignCore {
                         dismissOne(entryActionsDlg[0]);
                         try { evt("retry", _pi, entryDid(m), accountOfPrefix(_pp), "entry=stuck"); } catch (Throwable ignored) {}
                         // 账号必须从 prefix 反解，禁止 currentAccount()（与 pendConfirmRetry 同判据）
-                        try { sendSign(m, accountOfPrefix(_pp), true); } catch (Throwable ignored) {}
-                        toast(Lang.tr("已重发，请看状态变化"));
+                        // 2026-12-13：与 pendConfirmRetry 同修 —— 原来忽略 sendSign 的返回码、
+                        // 无论是否被闸拦下都提示「已重发，请看状态变化」，被拦时文案与事实相反。
+                        int _rbRc = SignLogic.SKIP_NONE;
+                        try { _rbRc = sendSign(m, accountOfPrefix(_pp), true); } catch (Throwable ignored) {}
+                        if (_rbRc == SignLogic.SKIP_NONE) {
+                            toast(Lang.tr("已重发，请看状态变化"));
+                        } else {
+                            toastAfterSign(_rbRc, m);
+                        }
                         showList(act);
                     } });
                 }
@@ -6720,7 +6819,16 @@ public final class TGAutoSignCore {
         //「该对话已有签到在途」挡掉（实测：连点两次都被拦，看着像功能没反应）。
         String _p = accountPrefix();
         clearPendingConfirm(_p, id);
-        sendSign(m, currentAccount(), true);
+        // 2026-12-13 修复：「测试签到」此前发送后**完全不给反馈**。
+        // 而它并不清当日发送计数，同样可能被硬闸拦下 —— 用户点了没反应，
+        // 既不知道发出去了、也不知道被什么拦住，只能去翻日志。
+        // 现在按 sendSign 的真实返回码提示（放行给"已发起测试"，被拦给准确原因）。
+        int _testRc = sendSign(m, currentAccount(), true);
+        if (_testRc == SignLogic.SKIP_NONE) {
+            toast(Lang.tr("测试已发起，请看该会话的返回"));
+        } else {
+            toastAfterSign(_testRc, m);
+        }
     }
 
     private void testFire(final long did, final int mid, final String label, final byte[] data, final long hash){
@@ -7720,6 +7828,18 @@ public final class TGAutoSignCore {
      *         调用方应据此提示用户，不要无条件 toast"已发起"。
      */
     private int sendSign(Map<String, Object> entry, AccountManager.Ctx ctx, boolean manual) {
+        return sendSign0(entry, ctx, manual, false);
+    }
+
+    /**
+     * sendSign 的实现（2026-12-29 加 slotClaimed：本条调用是否已经认领过发送槽位）。
+     *
+     * 为什么要「认领」而不是「到点再判断」：Doze 冻结后 27 个 runnable 同一秒执行，
+     * 若每条都只判断「距上次够不够」而不预留，它们会互相看到同一个 lastEmitAt
+     * → 全都认为"不够，延后"→ 到点又同时进来 → 再次全部延后（或全部放行）。
+     * 见 SignLogic.claimEmitSlot 的注释。
+     */
+    private int sendSign0(Map<String, Object> entry, AccountManager.Ctx ctx, boolean manual, boolean slotClaimed) {
         // 2026-11-08 F7：发送开始事件（与"在途写回"配对，用于量化重试盲区）
         try {
             String _id = entryId(entry);
@@ -7747,6 +7867,11 @@ public final class TGAutoSignCore {
         // 历史问题：去重分散在 4 处（节流 / pendingSigns / kLast / 排队时间戳），
         // 彼此不知道对方存在 → 同一 bot 连发两条（用户实测 1.5.8）。
         final String _pfx = ctx.prefix;   // Ctx 已锁定账号前缀
+        // 2026-12-29：槽位闸「延后重排」回来时（slotClaimed=true），先把排队登记
+        //   的 pendingSigns 摘掉 —— 否则下面的 inFlight 闸会把它自己拦住。
+        if (slotClaimed) {
+            try { pendingSigns.remove(_pfx + id); } catch (Throwable ignored) {}
+        }
         SignLogic.SignGate _gate = new SignLogic.SignGate();
         _gate.manual = manual;
         _gate.inFlight = isPendingFresh(_pfx, id);
@@ -7776,6 +7901,50 @@ public final class TGAutoSignCore {
             logd("目标 " + id + " 跳过发送（" + SignLogic.skipLabel(_skip) + "）");
             return _skip;
         }
+
+        // ── 2026-12-29 发送节奏闸（跨 Doze 冻结也有效）──
+        //   事故：App 被 Doze 冻结后，trySignAllFor 里 3~10 秒的 postDelayed
+        //   全部到期 → 回前台时 27 个 runnable 在同一秒一起执行（日志实证
+        //   10:01:09，27 条 send 在 169 毫秒内发完）→ Telegram 服务端限流 →
+        //   24 个 bot 的回复没能回来 → sweep 判「bot 未回复」→ 一片待处理。
+        //   修法：真正发送前先**认领一个发送槽位**（SignLogic.claimEmitSlot）。
+        //   认领即生效（后来者排在它后面），所以 27 个一起进来也会被抻成
+        //   每 1.5 秒一条 —— 约 40 秒发完，不再是 169 毫秒内 27 条。
+        if (!slotClaimed) {
+            final long _slotAt;
+            synchronized (TLOCK) {
+                long _nowE = System.currentTimeMillis();
+                long _mine = SignLogic.claimEmitSlot(lastEmitAt, _nowE, SignLogic.MIN_EMIT_GAP_MS);
+                lastEmitAt = _mine;                 // 认领：后来者从 _mine 之后排
+                _slotAt = _mine;
+            }
+            long _wait = SignLogic.emitWaitMs(_slotAt, System.currentTimeMillis());
+            if (_wait > 0L) {
+                // 2026-12-29：延后期间登记 pendingSigns —— 防止「用户在等这 1.5 秒里
+                //   又点了重试」时同一 id 被排两次（pendingSigns 是 inFlight 闸的判据）。
+                //   重排回来时上面会摘掉它，不拦住自己。
+                try { pendingSigns.add(_pfx + id); } catch (Throwable ignored) {}
+                logd("发送节奏闸：距上次发出太近，延后 " + _wait + "ms 再发 " + id
+                     + "（防止同秒爆发导致服务端限流）");
+                final Map<String, Object> fEntry = entry;
+                final AccountManager.Ctx fCtx = ctx;
+                final boolean fManual = manual;
+                mainHandler.postDelayed(new Runnable() { @Override public void run() {
+                    try {
+                        // 重排时 slotClaimed=true：槽位已认领，不再认领（否则无限后推）
+                        int _rc2 = sendSign0(fEntry, fCtx, fManual, true);
+                        // 2026-12-29：调用方此刻已 toast 过「已发起签到」，若这一轮被闸拦下
+                        //   （1.5 秒内状态变了/用户又点了重试），必须补一句，否则就是
+                        //   「说发了其实没发」的静默失败。
+                        try { if (_rc2 != SignLogic.SKIP_NONE) toastAfterSign(_rc2, fEntry); }
+                        catch (Throwable _eTS) { noteSwallowed("sendSign.slotRetryToast", _eTS); }
+                    } catch (Throwable _eSG) { noteSwallowed("sendSign.slotRetry", _eSG); }
+                } }, _wait);
+                return SignLogic.SKIP_NONE;     // 已排队，调用方 toast「已发起签到」合理
+            }
+            // 到点就立刻发 → 下面继续走真正发送；lastEmitAt 已在上面认领为「现在」
+        }
+
         // 递归熔断（1.6.1 加的硬闸）：同一 id 在 3 秒内被 sendSign 进入 5 次以上，
         // 说明存在调用环（历史事故：sendSign ↔ onPanelRefreshedForWaiting 互递归，
         // 一秒刷出 6 万条日志）。宁可这次不签，也不能让日志与配额被烧穿。
@@ -8186,6 +8355,9 @@ public final class TGAutoSignCore {
                                         // 用户自己看一眼决定（手动点一次，或有回复了再判）。
                                         prefs.edit().putBoolean(kPendingConfirm(fPrefix, fId), true)
                                              .putString(Keys.pendingDay(fPrefix, fId), todayStr())
+                                             // 2026-12-29：待确认置位时刻 —— 缺它 pendingAutoRetryDue 恒为 false
+                                             //   （「无时间戳 → 不猜」），这条路径标的待确认将永不自动解除。
+                                             .putLong(Keys.pendingAt(fPrefix, fId), System.currentTimeMillis())
                                              .putInt(kRetry(fPrefix, fId), 0)
                                              .remove(kRetryAt(fPrefix, fId))
                                              .remove(kRetryDay(fPrefix, fId))
@@ -8242,6 +8414,8 @@ public final class TGAutoSignCore {
                                         if (silentN >= 3) {
                                             prefs.edit().putBoolean(kPendingConfirm(fPrefix, fId), true)
                                                  .putString(Keys.pendingDay(fPrefix, fId), todayStr())
+                                                 // 同上：补 pendingAt，否则该待确认永不自动解除。
+                                                 .putLong(Keys.pendingAt(fPrefix, fId), System.currentTimeMillis())
                                                  .putInt(kRetry(fPrefix, fId), 0)
                                                  .remove(kRetryAt(fPrefix, fId))
                                                  .remove(kRetryDay(fPrefix, fId)).commit();
@@ -8385,7 +8559,8 @@ public final class TGAutoSignCore {
                                     } else {
                                     // 2026-10-07（方案 1.1）：改走统一入口，
                                     // 让这里也能读到 Bot 级 / 目标级自定义词。
-                                    SignLogic.StageResult _vd = judgeWithScopesStage(fPrefix, fDialogId, 0L, fId, ans);
+                                    SignLogic.StageResult _vd = judgeWithScopesStage(fPrefix, fDialogId, 0L, fId, ans,
+                                            SignLogic.BIND_BOT_DID, isSentPendingFresh(fPrefix, fId), SignLogic.GRADE_CORR);
                                     int _v = _vd.verdict;
                                     String _hit = _vd.hitWord;
                                     if (_v == SignLogic.V_SIGNED) {
@@ -8504,7 +8679,12 @@ public final class TGAutoSignCore {
         //
         // 语义：只要还有「设了固定时刻且今天没签」的目标没到点，本次就不发。
         // 手动（force=true）不受限 —— 用户点了「立即签到」就该发。
-        if (!force) {
+        // 2026-12-29：自动重试（force=true 只为绕开自动检查冷却）**必须**仍遵守目标固定时刻。
+        //   真机 00:37:02 日志：待确认冷却到期解除 → trySignAllFor("自动重试", true, acc, true)
+        //   → force=true 绕过 fixedMinuteNotReached → 两个设了 12:00 固定时刻的目标在 00:37 被签掉。
+        //   「自动重试」不是用户点「立即签到」，不该享有 manual 的「固定时刻也照发」特权。
+        final boolean _fixedTimeGate = !force || "自动重试".equals(reason);
+        if (_fixedTimeGate) {
             // 2026-11-12（用户明确要求）：固定时刻改为**目标级**语义。
             //   改前：只要账号内**任一**目标设了固定时刻（如 12:00）且未到点，
             //   整批目标都不发 —— 真机实测 09:35 出现「未到目标固定时刻 12:00」，
@@ -8575,7 +8755,7 @@ public final class TGAutoSignCore {
             String id = entryId(m);
             try {
                 // 2026-11-12：**目标级**固定时刻过滤 —— 只跳过没到点的它，不影响别的目标。
-                if (!force && fixedMinuteNotReached(prefix, account, id, dialogId)) continue;
+                if (_fixedTimeGate && fixedMinuteNotReached(prefix, account, id, dialogId)) continue;
                 // 跨天重置重试计数（副作用，保留在筛选阶段）
                 String retryDay = prefs.getString(kRetryDay(prefix, id), "");
                 int retries = prefs.getInt(kRetry(prefix, id), 0);
@@ -10505,11 +10685,20 @@ public final class TGAutoSignCore {
             addTile(g1, act, "layers", "预设模板", "一键添加", "presets");
             addTile(g1, act, "dice", "emoji 签到", "骰子·表情指令", "emoji_sign");
             addTile(g1, act, "trash", "删除目标", "不可撤销", "del");
+            // 2026-12-29：排除管理从主菜单签到区挪到这里（用户要求）。
+            // 它属于「改配置」而不是「发消息」，所以归配置组，不跟「签全部账号」同组。
+            // 图标用 warn（琥珀=需留意）：原来跟「删除目标」共用 trash，两者并排
+            // 长得一模一样、误触代价又不同（删除不可撤销），必须区分开。
+            addTile(g1, act, "warn", "排除管理", "规则·排除 bot·待添加", "exclude");
 
             // 执行：会立即对外发消息，与配置操作分开、单独分组
             sectionHeader(root, act, "▍执行");
             android.widget.GridLayout g1b = new android.widget.GridLayout(act); g1b.setColumnCount(2); root.addView(g1b);
-            addTile(g1b, act, "globe", "签全部账号", Lang.tf("立即发送 · {0} 个账号", activatedAccounts()), "sign_all_accounts");
+            // 2026-12-01：账号数必须与「账号一览」同源（真实槽位），
+            //   否则 13.3/13.4 上 activatedAccounts() 可能虚高（含幽灵槽），
+            //   面板写「4 个账号」而实际只登录 2 个 —— 就是用户报的「数据显示错乱」。
+            addTile(g1b, act, "globe", "签全部账号",
+                    Lang.tf("立即发送 · {0} 个账号", Math.max(1, accountSlots().length)), "sign_all_accounts");
             }
 
             if (all || "data".equals(cat)) {
@@ -10623,7 +10812,8 @@ public final class TGAutoSignCore {
             _sb.append("账号实况: selectedAccount=").append(lastRawAccount)
                .append("  字段=").append(accountManager.lastFieldName())
                .append("  解析=").append(accountLabel(_acc)).append("(acc").append(_acc).append("_)")
-               .append("  已登录=").append(activatedAccounts());
+               .append("  真实槽位=").append(accountSlots().length).append("个")
+               .append("  宿主报数=").append(activatedAccounts());
             for (int i : accountSlots()) {
                 int _c = 0;
                 try {
@@ -11191,7 +11381,7 @@ public final class TGAutoSignCore {
         addTile(g1, act, "clock", "今日计划", "几点签·补签", "todayplan");
         addTile(g1, act, "doc", "运行日志", "搜索·筛选·清空", "log");
         addTile(g1, act, "sliders", "设置", "定时·窗口·间隔", "settings");
-        addTile(g1, act, "trash", "排除管理", "规则·排除 bot·待添加", "exclude");
+        addTile(g1, act, "megaphone", "群发文本", "一句话 · 发给多个 bot", "batch_send");
         // 2026-11-12 P0：副标题必须与点进去之后的**同一口径**。
         //   事故：这里用 activatedAccounts()（宿主 getActivatedAccountsCount()，
         //   含未登录的预分配幽灵槽）→ 面板写「4 个账号」，用户实际只登录 2 个；
@@ -12531,7 +12721,10 @@ public final class TGAutoSignCore {
         ScrollView sv = new ScrollView(act);
         LinearLayout box = new LinearLayout(act); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(Theme.dp(act,10), Theme.dp(act,4), Theme.dp(act,10), Theme.dp(act,4));
         addDiagRow(box, act, Lang.tf("宿主包 {0}", safePkg()), true);
-        addDiagRow(box, act, Lang.tf("当前账号：{0}（共登录 {1} 个）", accountLabel(currentAccount()), activatedAccounts()), currentAccount() >= 0);
+        // 2026-12-01：诊断页的「共登录 N 个」必须与下方逐个列出的槽位数一致，
+        //   否则同一页上下自相矛盾（上写 4 个、下面只列 2 行）——用户直接看出错乱。
+        addDiagRow(box, act, Lang.tf("当前账号：{0}（共登录 {1} 个）",
+                accountLabel(currentAccount()), Math.max(1, accountSlots().length)), currentAccount() >= 0);
         // 真实槽位遍历：诊断页要能反映非连续槽位（用户报「账号3无目标」时靠它定位）
         for (int ai : accountSlots()) {
             int cnt = acctTargetCount(ai);
@@ -12666,23 +12859,45 @@ public final class TGAutoSignCore {
         showDialog(act, "自诊断", sv, "关闭");
     }
 
+    /**
+     * 删除目标确认框。
+     *
+     * 2026-12-13 统一 UI（用户反馈：目标列表里「删除」的确认框难看，与全站风格不一致）。
+     *   改前这里直接 new AlertDialog.Builder(...) —— **系统原生对话框**，
+     *   无圆角卡片、无等宽字、无主题色，深色模式下尤其刺眼，
+     *   是全站唯一一处完全没走统一入口的确认框（同类「清空运行日志」等早已自绘）。
+     *   现在改走全站统一的 showDialog + Theme + mkBtnDanger：
+     *   正文用主题色卡片，删除按钮用既有的「危险」样式（品红实底），
+     *   取消走 showDialog 的负按钮，与其它确认框同构。
+     *   行为不变：仍只删当前账号的这一条目标，删完刷新列表。
+     */
     private void confirmDelete(final Activity act, final Map<String, Object> m) {
         try {
-            new android.app.AlertDialog.Builder(act)
-                .setTitle(Lang.tr("删除目标"))
-                .setMessage(targetTitle(entryDid(m)) + "  " + entryText(m) + Lang.tf("\n确定删除？（只影响当前账号：{0}）", accountLabel(currentAccount())))
-                .setPositiveButton(Lang.tr("删除"), new android.content.DialogInterface.OnClickListener() {
-                    public void onClick(android.content.DialogInterface d, int w) {
-                        String id = entryId(m);
-                        removeEntryKeys(accountPrefix(), id);
-                        invalidateTargetCache();
-                        for (int j = targets.size() - 1; j >= 0; j--) if (entryId(targets.get(j)).equals(id)) targets.remove(j);
-                        toast("已删除");
-                        showList(act);
-                    }
-                })
-                .setNegativeButton(Lang.tr("取消"), null)
-                .show();
+            LinearLayout box = new LinearLayout(act);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(16), dp(8), dp(16), dp(8));
+            TextView t = new TextView(act);
+            t.setTextSize(Theme.TS_BODY);
+            t.setTextColor(Theme.termTxt(act));
+            t.setTypeface(Theme.text());
+            t.setText(targetTitle(entryDid(m)) + "  " + entryText(m)
+                    + Lang.tf("\n确定删除？（只影响当前账号：{0}）", accountLabel(currentAccount())));
+            box.addView(t);
+            Button del = mkBtnDanger(act);
+            del.setText(Lang.tr("删除"));
+            del.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    String id = entryId(m);
+                    removeEntryKeys(accountPrefix(), id);
+                    invalidateTargetCache();
+                    for (int j = targets.size() - 1; j >= 0; j--)
+                        if (entryId(targets.get(j)).equals(id)) targets.remove(j);
+                    toast("已删除");
+                    showList(act);
+                }
+            });
+            box.addView(del);
+            showDialog(act, "删除目标", box, "取消");
         } catch (Throwable t) { toast(Lang.tf("确认框失败: {0}", t)); }
     }
 
@@ -13710,6 +13925,7 @@ public final class TGAutoSignCore {
         if ("import".equals(action)) { showImportPicker(act); return; }
         if ("clear_all".equals(action)) { confirmClearAll(act); return; }
         if ("add_text".equals(action)) { showAdd(act); return; }
+        if ("batch_send".equals(action)) { showBatchSend(act); return; }
         if ("add_bot".equals(action)) { showAddChooserBot(act); return; }
         if ("add_group".equals(action)) { showAddGroup(act); return; }
         if ("datastats".equals(action)) { showDataStats(act); return; }
@@ -14284,12 +14500,25 @@ public final class TGAutoSignCore {
             } });
 
             // ── 底部：保存 ─────────────────────────────────────────
+            // 2026-12-29：文案改「保存规则」—— 只有 ① 的规则文本需要手动保存；
+            // ③ 排除整只 bot 与 ④ 待确认是**点了就生效**（picker 里直接写 prefs）。
+            // 原按钮写「保存排除规则」会让人以为上面选的 bot 也得再点一下才存，
+            // 甚至以为没保存就退出 → 反复操作。这里在按钮上方加一行说明。
+            TextView saveTip = new TextView(act);
+            saveTip.setTextSize(Theme.TS_CAPTION);
+            saveTip.setTextColor(Theme.txtMuted(act));
+            saveTip.setTypeface(Theme.text());
+            saveTip.setText(Lang.tr("只有上面这段规则需要点保存；第 ③④ 步选完即生效"));
+            LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(-1, -2);
+            stlp.topMargin = dp(10);
+            box.addView(saveTip, stlp);
+
             Button save = mkBtnPrimary(act);
-            withIconText(act, save, "save", "保存排除规则", Theme.onPrimary(act));
+            withIconText(act, save, "save", "保存规则", Theme.onPrimary(act));
             save.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){
                 LEARN_EXCLUDE = String.valueOf(ex.getText()).trim();
                 prefs.edit().putString(kExclude(), LEARN_EXCLUDE).apply();
-                toast("排除规则已保存");
+                toast("规则已保存");
             } });
             LinearLayout.LayoutParams svlp = new LinearLayout.LayoutParams(-1, -2);
             svlp.topMargin = dp(14);
@@ -14387,7 +14616,12 @@ public final class TGAutoSignCore {
                     card.setBackground(termBorder(act, Theme.termCard(act), Theme.withAlpha(Theme.termCyan(act), 0x22)));
                     card.setPadding(dp(12), dp(10), dp(12), dp(10));
 
-                    /* row 1: bot name */
+                    /* row 1: bot name —— 2026-12-29 改成可点击（右侧「打开会话 ›」）
+                       → 直接跳到该 bot 的会话界面看它到底怎么回事 */
+                    LinearLayout nmRow = new LinearLayout(act);
+                    nmRow.setOrientation(LinearLayout.HORIZONTAL);
+                    nmRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+
                     TextView nm = new TextView(act);
                     nm.setTextSize(Theme.TS_SUBTITLE);
                     nm.setTextColor(Theme.termTxt(act));
@@ -14395,7 +14629,20 @@ public final class TGAutoSignCore {
                     nm.setText(targetTitle(did));
                     nm.setSingleLine(true);
                     nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                    card.addView(nm);
+                    nmRow.addView(nm, new LinearLayout.LayoutParams(0, -2, 1f));
+
+                    TextView goChat2 = new TextView(act);
+                    goChat2.setTextSize(Theme.TS_CAPTION);
+                    goChat2.setTextColor(Theme.termCyan(act));
+                    goChat2.setTypeface(Theme.mono());
+                    goChat2.setText(Lang.tr("打开会话 ›"));
+                    goChat2.setPadding(dp(8), dp(2), dp(2), dp(2));
+                    nmRow.addView(goChat2, new LinearLayout.LayoutParams(-2, -2));
+
+                    nmRow.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) { openTargetChat(did, null); }
+                    });
+                    card.addView(nmRow);
 
                     /* row 2: button/command text */
                     if (text.length() > 0) {
@@ -16471,8 +16718,19 @@ public final class TGAutoSignCore {
                 return new String[]{"hourglass", Lang.tr("该目标已发出，正在等回复"), "info"};
             if (s.contains("请求在途"))
                 return new String[]{"hourglass", Lang.tr("该目标正在发送中，未重复发送"), "info"};
-            if (s.contains("退避中") || s.contains("重试已用尽") || s.contains("次数已达上限"))
-                return new String[]{"pause", Lang.tr("该目标稍后自动重试"), "info"};
+            // 2026-12-13 修复（用户实测反馈）：这三档都表示「这次没发」，但
+            // **是否还会自动重试**完全不同，不能共用一句话。
+            //   · 退避中       —— retry_at_ 在未来，退避到期后心跳会自动重发 → 「稍后自动重试」成立
+            //   · 重试已用尽   —— retry_ 撞到上限，当日放弃（日志明确写「今日放弃」）→ 当天不会再动
+            //   · 次数已达上限 —— send_n_ 撞到硬闸，转待确认等用户处置        → 当天不会再动
+            // 改前三档合用「该目标稍后自动重试」，后两档是**承诺了不会发生的事**：
+            // 用户会一直等，而模块当天不会再发它（这正是用户点「立即签到」后看到这句的困惑）。
+            if (s.contains("退避中"))
+                return new String[]{"pause", Lang.tr("该目标退避中，稍后自动重试"), "info"};
+            if (s.contains("重试已用尽"))
+                return new String[]{"pause", Lang.tr("该目标今日重试已用尽，需人工处置"), "info"};
+            if (s.contains("次数已达上限"))
+                return new String[]{"pause", Lang.tr("该目标今日发送次数已达上限，需人工处置"), "info"};
             return new String[]{"pause", Lang.tr("本次跳过"), "info"};
         }
         if (s.contains("跳过") || s.contains("已暂停"))
@@ -17251,6 +17509,9 @@ public final class TGAutoSignCore {
                  // 不写这个日期，sweepStalePendingConfirm 下次启动就会把
                  // 今天刚标的待确认当成隔天残留清掉 → 闸放行 → 重发（实测 13 次）。
                  .putString(Keys.pendingDay(prefix, id), todayStr())
+                 // 2026-12-29：**这里是 12-28 那 27 条走的路**。pendingAutoRetryDue 的
+                 //   第一条就是「无时间戳 → 不猜」，不写它等于自动重试一次都不会发生。
+                 .putLong(Keys.pendingAt(prefix, id), System.currentTimeMillis())
                  .putInt(kRetry(prefix, id), 0)
                  .remove(kRetryAt(prefix, id))
                  .remove(kRetryDay(prefix, id))
@@ -17455,12 +17716,22 @@ public final class TGAutoSignCore {
             Map<String, Object> m = findEntryById(id, accountOfPrefix(prefix));
             if (m == null) { toast(Lang.tr("目标已不存在")); return; }
             logs("用户点了重试 → 重新发送（" + entryLabel(prefix, id) + "）");
-            toast(Lang.tr("已重新发送"));
+            // 2026-12-13 修复：toast 原本在 sendSign **之前**就弹，且不论结果都写
+            // 「已重新发送」—— 发送被闸拦下（目标冻结 / 账号停用 / 请求在途 /
+            // 递归熔断）时，用户看到"已重新发送"却什么都没发生，文案与事实相反。
+            // 现在按 sendSign 的真实返回码给提示：放行才说"已重新发送"，
+            // 被拦则复用 toastAfterSign（各跳过码都有准确措辞，含新增的两个）。
+            int _retryRc = sendSign(m, accountOfPrefix(prefix), true);
+            if (_retryRc == SignLogic.SKIP_NONE) {
+                toast(Lang.tr("已重新发送"));
+            } else {
+                toastAfterSign(_retryRc, m);
+            }
             // 账号必须从 prefix 反解，**不能读 currentAccount()**：
             // 界面渲染时的账号与点击时的"当前账号"可能不同（用户切过号），
             // 读当前账号就会把 A 账号的目标用 B 账号发出去 —— 与 armTask/waitingPanel 同一类 bug。
             // 日志实测过：21:13:48 点重试，21:13:57 却以 [账号1] 发账号2 的目标。
-            sendSign(m, accountOfPrefix(prefix), true);
+            // （sendSign 已在上方按真实返回码调用并给提示，此处不再重复。）
         } catch (Throwable t) { noteSwallowed("pendConfirmRetry", t); }
     }
 
@@ -17727,7 +17998,8 @@ public final class TGAutoSignCore {
             String[] failMerged = mergeWords(SignLogic.FAIL_WORDS_DEFAULT, extraFail);
 
             // 2026-11-01 P1：把 targetId 真正传下去（原实现恒传 null → 目标级词表从不生效）
-            SignLogic.StageResult vd = judgeWithScopesStage(accountPrefix(), 0L, 0L, targetId, r);
+            SignLogic.StageResult vd = judgeWithScopesStage(accountPrefix(), 0L, 0L, targetId, r,
+                    SignLogic.BIND_NONE, false, SignLogic.GRADE_NONE);
             int v = vd.verdict;
             String hit = vd.hitWord;
             boolean customHit = JUDGE_USE_CUSTOM && hit.length() > 0
@@ -17771,11 +18043,55 @@ public final class TGAutoSignCore {
      * 新的一天会重新发。留着只会让状态永远停在「待确认」。
      * @return 清掉的条数
      */
-    private int sweepStalePendingConfirm() {
+    /**
+     * 清理**被舍弃的旧版本遗留键**（2026-12-13 审计 P09）。
+     *
+     * 背景：恢复基线时舍弃了 44 个非兼容性提交，旧构建留下过三族键
+     *   · `attj|…`       —— 旧的尝试记录（含随机 token）
+     *   · `attseq_*`     —— 旧的尝试序号 / 序号日戳
+     *   · `checkin_*`    —— 旧的签到迁移与日志族
+     * 真机快照实测：三族合计约 1462 个键，**占全部 2995 个键的一半**。
+     *
+     * 为什么敢删：已逐族在**当前基线源码**里检索确认「既不读也不写」
+     * （attj / attseq / checkin_state / checkin_cycle 在 app/src/main/java
+     * 下零命中）。它们不参与任何判定、状态或界面逻辑，纯体积与可读性负担。
+     *
+     * 保守边界：**不动**已注销账号的分区（如 acc1_）—— 那里面是用户自己的
+     * 账号级配置，若日后回登同一槽位应当恢复，属设计取舍而非残留。
+     */
+    private int sweepLegacyKeys() {
         int n = 0;
         try {
+            java.util.Map<String, ?> snap = prefs.getAll();
+            SharedPreferences.Editor e = prefs.edit();
+            for (String k : new ArrayList<String>(snap.keySet())) {
+                if (isLegacyKey(k)) { e.remove(k); n++; }
+            }
+            if (n > 0) e.apply();
+        } catch (Throwable t) { noteSwallowed("sweepLegacyKeys", t); }
+        if (n > 0) jlog("清理旧版本遗留键 " + n + " 个（基线已不再读写，仅占体积）");
+        return n;
+    }
+
+    /** 是否为被舍弃的旧版本遗留键（判据见 sweepLegacyKeys 注释）。 */
+    private static boolean isLegacyKey(String k) {
+        if (k == null) return false;
+        if (k.contains("attj|")) return true;              // 旧尝试记录
+        if (k.contains("attseq_")) return true;            // 旧尝试序号 / 日戳
+        if (k.startsWith("checkin_")) return true;         // 旧签到迁移与日志族
+        if (k.contains("_checkin_state_")) return true;
+        if (k.contains("_checkin_cycle_")) return true;
+        return false;
+    }
+
+    private int sweepStalePendingConfirm() {
+        int n = 0;
+        int nAuto = 0;   // 2026-12-29：自动解除（冷却到期）单独计数 —— 与「跨天残留清理」区分开
+        java.util.TreeSet<Integer> autoRetryAccs = new java.util.TreeSet<Integer>();  // 命中账号（解除后立刻排发送）
+        try {
             String today = todayStr();
-            int accN = Math.max(1, activatedAccounts());
+            // 2026-12-01：删掉未使用的 accN —— 它按 activatedAccounts() 算，
+            //   宿主虚报时会误导排障（以为真的遍历了那么多账号）。实际遍历走键名，不需要它。
             SharedPreferences.Editor e = prefs.edit();
             // 2026-10-13 性能：原实现在循环条件里调 prefs.getAll()，且在循环体内
             //   对每个命中键**再次** prefs.getAll() —— 等于 N 次全表复制（SharedPreferences
@@ -17797,7 +18113,77 @@ public final class TGAutoSignCore {
                 // 旧逻辑据此判"隔天残留"，导致每次重启都把当天刚标的待确认清掉，
                 // 状态回到「待签」→ 闸放行 → 重发（实测群目标被刷 13 次）。
                 String markedDay = prefs.getString(prefix + "pendcfm_day_" + id, "");
-                if (today.equals(markedDay)) continue;            // 今天标的，保留
+                if (today.equals(markedDay)) {
+                    // ── 2026-12-29：待确认「冷却到期 → 自动重试」──
+                    //   真机事故：10:01 发 27 条 → 10:30 判「bot 未回复」→ 一片待处理；
+                    //   原先待确认 = 永久冻结（心跳跳过 + decideSign 拦住）→
+                    //   用户只能手点（16:53 点重试才拿到「请勿重复签到」）。
+                    //   「自动重试 3 次的机会」在第一次没回复后就没了。
+                    //   现在：pending 满 PENDING_AUTO_RETRY_MS 且今日未发满
+                    //   MAX_SEND_ATTEMPTS → 解除待确认，心跳下一轮自然重发。
+                    try {
+                        long _pendAt = prefs.getLong(Keys.pendingAt(prefix, id), 0L);
+                        int _att = sendAttemptsToday(prefix, id);
+                        boolean _retryDayToday = today.equals(prefs.getString(kRetryDay(prefix, id), ""));
+                        int _retryToday = _retryDayToday ? prefs.getInt(kRetry(prefix, id), 0) : 0;
+                        // 2026-12-29：_pendAt 缺失（老数据，本次才加 pendcfm_at_ 之前标的）
+                        //   → 传 startOfTodayMs() 作保守起点：那天亲手写的 pendcfm_day_
+                        //   就是「今天标的」的证据，冷却必然已过。否则 9056177964 这类
+                        //   遗留待确认永远解不开（真机 12-28 21:16 标、至今卡着）。
+                        long _todayStart = 0L;
+                        try { _todayStart = startOfTodayMs(); } catch (Throwable _eTS2) { noteSwallowed("pendingAutoRetry.todayStart", _eTS2); }
+                        if (SignLogic.pendingAutoRetryDue(_pendAt, System.currentTimeMillis(), _att,
+                                                          _retryToday, RETRY_LIMIT, _todayStart)) {
+                            e.remove(k);
+                            e.remove(prefix + "pendcfm_day_" + id);
+                            e.remove(prefix + "pendcfm_note_" + id);
+                            e.remove(prefix + "pendcfm_result_" + id);
+                            e.remove(Keys.pendingAt(prefix, id));
+                            // 2026-12-29：解除时**必须把「上一轮在途残留」一并清掉**
+                            //   （对齐 resetRoundStateForRetry 的清理口径）。
+                            //   真机实证（22:31:14 解除 → 22:31:18 又被打回）：
+                            //   sweep 只删了 pendcfm 家族，而 opt_/sent_at_ 还是 21:16
+                            //   那次发送的残留 → 同一轮心跳里的 promoteSilentToPendingAll
+                            //   看到「今天发过 + 已过 10 分钟」→ 立刻重新判「bot 未回复」→
+                            //   刚解开的待确认 4 秒后又锁上。自动重试等于白做。
+                            e.remove(Keys.opt(prefix, id));
+                            e.remove(prefix + "sent_at_" + id);
+                            e.remove(Keys.retry(prefix, id));
+                            e.remove(Keys.retryAt(prefix, id));
+                            e.remove(prefix + "retry_day_" + id);
+                            e.remove(prefix + "panelstale_" + id);
+                            e.remove(prefix + "panelstale_day_" + id);
+                            e.remove(Keys.silent(prefix, id));
+                            e.remove(prefix + "silent_day_" + id);
+                            e.remove(Keys.noReplyOk(prefix, id));
+                            // 2026-12-29：补两样 —— 与 resetRoundStateForRetry 对齐。
+                            //   ① 轮次 +1：否则 result_round_ 还等于当前 round_ →
+                            //      resultOf 仍返回旧轮的「未回复」，界面显示「bot 未回复」
+                            //      而其实已解除待确认准备重发（两处打架）。
+                            //   ② 清 nr_/nrday_（连续未回复天数）：用户手点重试也会清；
+                            //      不清的话「解除→重发仍无回复」会把 nr_ 累到 3 被标
+                            //      「从不应答」（明明是个会回话的 bot）。
+                            try {
+                                int _rd3 = 0;
+                                try { _rd3 = prefs.getInt(Keys.round(prefix, id), 0); } catch (Throwable ignored) {}
+                                e.putInt(Keys.round(prefix, id), _rd3 + 1);
+                                e.putString(Keys.roundDay(prefix, id), today);
+                            } catch (Throwable _eRD) { noteSwallowed("pendingAutoRetry.round", _eRD); }
+                            e.remove("nr_" + prefix + id);
+                            e.remove("nrday_" + prefix + id);
+                            // 注意：**不动 answered_** —— 它是「今天 bot 确实回过话」
+                            //   的事实证据（按天存日期），mayMarkNoReply 的证据门要用它
+                            //   区分「回复判不出」与「bot 未回复」。清掉会把前者降级成后者。
+                            nAuto++;
+                            try { autoRetryAccs.add(Integer.valueOf(accountOfPrefix(prefix))); } catch (Throwable ignored) {}
+                            jlog("[自动重试] 待确认已冷却 " + SignLogic.PENDING_AUTO_RETRY_MS / 60000L
+                                 + " 分钟且今日发送未满 " + SignLogic.MAX_SEND_ATTEMPTS
+                                 + " 次 → 解除待确认（并清 silent 计数），等心跳自动重发：" + id);
+                            continue;
+                        }
+                    } catch (Throwable _eAR) { noteSwallowed("pendingAutoRetry", _eAR); }
+                    continue;                                   // 今天标的，保留
+                }
                 if (markedDay.length() > 0) {                     // 明确是旧日期 → 真残留
                     e.remove(k);
                     e.remove(prefix + "pendcfm_day_" + id);
@@ -17820,9 +18206,39 @@ public final class TGAutoSignCore {
                 n++;
                 continue;
             }
-            if (n > 0) e.apply();
+            // 2026-12-29：有「自动解除」时必须 commit()（同步落盘）——
+            //   紧接着就要排发送，而发送前的闸（decideSign）要读 opt_/sent_at_/
+            //   pendcfm_ 研判能不能发。apply() 是异步的，马上读到的还是旧值 →
+            //   闸门仍按「待确认」拦下 → 这次解除就白做了。
+            if (nAuto > 0) e.commit(); else if (n > 0) e.apply();
         } catch (Throwable t) { noteSwallowed("sweepStalePendingConfirm", t); }
         if (n > 0) jlog("清理跨天残留的「待确认」标记 " + n + " 个");
+        if (nAuto > 0) {
+            jlog("[自动重试] 本轮解除「待确认」" + nAuto + " 个（冷却到期）");
+            // 2026-12-29：**不等下一次心跳** —— 窗口外心跳 15 分钟一轮
+            //   （nextTickInterval → TICK_OFFHOURS_MS）。20 分钟冷却到点时
+            //   很容易刚好错过一轮（真机 22:51 到点、22:52 仍无动作）。
+            //   这里解完立刻给命中账号排一次自动批量签，省掉那 15 分钟。
+            try {
+                for (Integer ai : autoRetryAccs) {
+                    final int fAcc2 = ai.intValue();
+                    if (!isAccountEnabled(fAcc2)) continue;
+                    mainHandler.postDelayed(new Runnable() { @Override public void run() {
+                        // force=true ：绕开 decideTrigger 的「自动检查冷却」（AUTO_CHECK_MIN_GAP_MS
+                        //   = 10 分钟）—— 用户刚开过 TG 的话此刻正处在冷却里，
+                        //   force=false 会被判 T_SKIP 直接返回（真机 22:52 就是「按策略跳过
+                        //   （无事可做/冷却中）」）。manual 分支仍会查 sendAttemptsExhausted /
+                        //   retryExhausted / inBackoff / disabled，不会绕掉这些保护。
+                        // ★ 必须 4 参 + skipSigned=true（与「手动全部」按钮同口径）：
+                        //   3 参版 skipSigned=false → manual 分支放行「今天已签」的目标
+                        //   → **整账号当天签过的全部被重发**（真机 22:56:26 实测 10 条）。
+                        //   force=true 只是为了绕开「自动检查冷却」，不能连 skipSigned 一起放掉。
+                        try { trySignAllFor("自动重试", true, fAcc2, true); }
+                        catch (Throwable _eAR2) { noteSwallowed("pendingAutoRetry.kick", _eAR2); }
+                    } }, 3000L + (long) (random.nextInt(4000)));
+                }
+            } catch (Throwable _eARk) { noteSwallowed("pendingAutoRetry.kick", _eARk); }
+        }
         return n;
     }
 
@@ -18686,6 +19102,28 @@ public final class TGAutoSignCore {
     // 同时给下一个未到点目标排精确闹钟。进程活着就一直跑，前台后台无差别。
     private boolean tickLoopOn = false;
 
+    /**
+     * 上一次执行「跨天残留待确认清扫」的日期（yyyy-MM-dd）。
+     *
+     * 2026-12-13 修复（审计 C2）：清扫此前**只在进程启动时跑一次**。
+     * 进程跨日不重启时（实测 2026-12-12 22:xx → 12-13 00:xx 全程同一个 pid），
+     * 昨天标的「待确认」会原样留到第二天，而 pendingUnconfirmed 闸会把它整天
+     * 挡在自动签到之外 —— 用户只能手动点「重试」。这里用心跳按日触发，见
+     * scheduleTickLoop。
+     */
+    private String lastPendingSweepDay = "";
+
+    /**
+     * 触发决策日志去重的时间戳（2026-12-13 审计 C5）。
+     *
+     * 同一批 update 会被 A / A1 / A2 / A3 多路 hook 各处理一次，
+     * 实测同一毫秒打出 2~3 条**完全相同**的
+     * 「[触发] src=TG活动 … decision=QUEUE 排队至 12:00（本次不发送）」，
+     * 而模块此刻正在发送 —— 日志与实际行为直接矛盾，排查时极易被带偏。
+     */
+    private final java.util.concurrent.ConcurrentHashMap<String, Long> lastTriggerLogAt =
+            new java.util.concurrent.ConcurrentHashMap<String, Long>();
+
     private volatile long _diagSummaryAt = 0L;
 
     /** F0：周期输出 Hook 生命周期表 + update 直方图 + 丢弃计数 + 限频抑制量。 */
@@ -18706,6 +19144,20 @@ public final class TGAutoSignCore {
                 try {
                     syncNow();   // 跨客户端同步：先并别家的状态，再把本机写出去
                 } catch (Throwable _e23) { noteSwallowed("scheduleTickLoop", _e23); }
+                // 2026-12-13（审计 C2）：跨天清扫不再只依赖进程启动。
+                // 心跳每 60 秒一轮，日期一变就跑一次幂等清扫，
+                // 把「昨天标的待确认」清掉，避免它把目标整天挡在自动签到之外。
+                // 成本是一次 prefs 快照，只在日期变化时发生。
+                try {
+                    String _swDay = todayStr();
+                    if (!_swDay.equals(lastPendingSweepDay)) {
+                        lastPendingSweepDay = _swDay;
+                    }
+                    // 2026-12-29：每轮心跳都跑（不再只跨天）—— 这个函数里新增了
+                    //   「待确认冷却到期 → 自动解除」的判断（pendingAutoRetryDue）。
+                    //   原实现只在日期变化时跑 → 待确认的自动重试永远不会发生。
+                    sweepStalePendingConfirm();
+                } catch (Throwable _eSw) { noteSwallowed("tick-pending-sweep", _eSw); }
                 // 2026-11-08 F0：每 60 秒输出一次 Hook 生命周期表与计数汇总
                 diagTick();
                 try {
@@ -19115,9 +19567,21 @@ public final class TGAutoSignCore {
      *
      * 现在：组装**本账号**的 TriggerCtx → SignLogic.decideTrigger → requestAutoSign 统一出口。
      */
-    private void timerHook(String reason) {
+    private void timerHook(String reason) { timerHook(reason, currentAccount()); }
+
+    /**
+     * 带账号的 timerHook（2026-12-29 修「先签账号2 再签账号1」）。
+     *
+     * 事故（真机 13:05:56 日志）：`onSendRequest` 里 `timerHook("TG活动")` 用的是
+     *   `currentAccount()`（用户界面停在账号1）。但那次请求是从**账号2 的连接**
+     *   发出的（hookAccount=3）→ 触发的却是账号1 的签到；用户看到「先签账号2、
+     *   再签账号1」，且账号1 那次像「我手动点的」。
+     *   修法：由调用方把 `hookAccount` 传进来（发起这次请求的连接所属账号）。
+     *   拿不到（旧调用点）才退回 currentAccount()。
+     */
+    private void timerHook(String reason, int hookAcc) {
         try {
-            final int acc = currentAccount();
+            final int acc = hookAcc >= 0 ? hookAcc : currentAccount();
             if (!isAccountEnabled(acc)) {
                 logw("[触发] " + reason + " 账号已停用，跳过");
                 return;
@@ -19159,6 +19623,10 @@ public final class TGAutoSignCore {
         //   · 定时关 → 只看目标级固定时刻（那时刻表根本不生成）
         // 两者都为 -1 时退化为旧行为（窗口内即签）。
         c.earliestPlanMin = earliestPlanMinToday2(acc);
+        // 2026-12-29：与 trySignAllFor 的统一闸同语义（11-12 改目标级，这里当时漏了）——
+        // 还有没设固定时刻的未签目标时，decideTrigger 的 earliestPlanMin 门槛不得压整批；
+        // 未到点的那几个由 fixedMinuteNotReached 逐目标过滤。
+        c.hasFreeUnsignedTarget = hasUnsignedTargetWithoutFixedMin(accountPrefix(acc), acc);
         return c;
     }
 
@@ -19299,6 +19767,22 @@ public final class TGAutoSignCore {
      * **只负责"时段上该不该动"**；账号启用、绑定、网络、退避、发送上限、在途、
      * 待确认等保护仍在 skipScheduling / decideSign 里，自动与手动共用同一实现。
      */
+    /**
+     * 触发决策日志去重：同一 reason 在窗口内只记一条。
+     *
+     * @return true 表示应当记这条日志
+     */
+    private boolean triggerLogOnce(String key, long windowMs) {
+        try {
+            long now = System.currentTimeMillis();
+            Long last = lastTriggerLogAt.get(key);
+            if (last != null && now - last.longValue() < windowMs) return false;
+            lastTriggerLogAt.put(key, Long.valueOf(now));
+            if (lastTriggerLogAt.size() > 32) lastTriggerLogAt.clear();   // 只留少量 reason
+            return true;
+        } catch (Throwable ignored) { return true; }
+    }
+
     private void requestAutoSign(int acc, String reason, int decision, SignLogic.TriggerCtx ctx) {
         try {
             // 排队时刻已过期 → 清掉（跨天后不补昨天）；未过期则本次不重复记录
@@ -19328,9 +19812,13 @@ public final class TGAutoSignCore {
                     int nextMin = SignLogic.nextAllowedMin(ctx);
                     long until = nextAllowedAtMs(nextMin);
                     markNextAllowed(acc, until);
-                    logw("[触发] src=" + reason + " acc=" + acc + " zone=" + zone
-                         + " decision=QUEUE 排队至 " + (nextMin >= 0 ? hhmm(nextMin) : "下个窗口")
-                         + "（本次不发送）");
+                    // 决策本身必须每次都执行（幂等）；只有日志按 reason 去重 ——
+                    // 否则同一毫秒的多路 hook 会打出 2~3 条同文 WARN（审计 C5）。
+                    if (triggerLogOnce("queue:" + reason, 3000L)) {
+                        logw("[触发] src=" + reason + " acc=" + acc + " zone=" + zone
+                             + " decision=QUEUE 排队至 " + (nextMin >= 0 ? hhmm(nextMin) : "下个窗口")
+                             + "（本次不发送）");
+                    }
                     return;
                 }
 
@@ -20090,7 +20578,7 @@ public final class TGAutoSignCore {
                                 logw("[手动添加] 未写入目标 did=" + did + " text=" + t);
                                 return;
                             }
-                            toastAfterSign(sendSign(m, currentAccount()), m, true);
+                            toastAfterSign(sendSign(m, currentAccount(), true), m, true);
                         } catch (Throwable e2) {
                             toast(Lang.tf("添加失败: {0}", e2));
                         }
@@ -20854,7 +21342,10 @@ public final class TGAutoSignCore {
                     + " 按钮学习=" + (AUTO_LEARN ? "开" : "关") + " 网络学习=" + (AUTO_LEARN_NET ? "开" : "关"));
             });
             box.addView(ok);
-            if (activatedAccounts() > 1) {
+            // 2026-12-01：同上，用真实槽位数判断「是否多账号」。
+            //   旧写法在 13.3/13.4 上可能因幽灵槽恒为 true，给单账号用户也弹出
+            //   「应用到全部账号」按钮，而点下去只改自己 —— 行为与文案都对不上。
+            if (accountSlots().length > 1) {
                 Button applyAll = mkBtn(act);
                 withIconText(act, applyAll, "globe", "把本账号配置应用到全部账号");
                 applyAll.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){
@@ -20865,7 +21356,8 @@ public final class TGAutoSignCore {
                 box.addView(applyAll, aplp);
                 TextView apTip = new TextView(act);
                 apTip.setTextSize(Theme.TS_CAPTION); apTip.setTextColor(Theme.txtMuted(act)); apTip.setTypeface(Theme.text());
-                apTip.setText(Lang.tf("当前共 {0} 个账号。默认只改本账号（{1}…），点上面按钮才会同步到其它账号。", activatedAccounts(), accountLabel(0)));
+                apTip.setText(Lang.tf("当前共 {0} 个账号。默认只改本账号（{1}…），点上面按钮才会同步到其它账号。",
+                        Math.max(1, accountSlots().length), accountLabel(0)));
                 apTip.setPadding(dp(4), dp(4), dp(4), dp(2));
                 box.addView(apTip);
             }
@@ -20987,6 +21479,17 @@ public final class TGAutoSignCore {
         return looseOn(prefix) ? "loose" : "strict";
     }
 
+    /** ReplyMatch.method 字符串 → SignLogic BIND_* 编码（2026-12-13）。未知/空 → NONE。 */
+    private static int bindMethodOf(String method) {
+        if ("REPLY_TO".equals(method)) return SignLogic.BIND_REPLY_TO;
+        if ("BOT_DID".equals(method)) return SignLogic.BIND_BOT_DID;
+        if ("PEER_TTL_NEWEST".equals(method)) return SignLogic.BIND_PEER_TTL_NEWEST;
+        if ("PEER_TTL".equals(method)) return SignLogic.BIND_PEER_TTL;
+        if ("FALLBACK".equals(method)) return SignLogic.BIND_FALLBACK;
+        if ("AMBIGUOUS".equals(method)) return SignLogic.BIND_AMBIGUOUS;
+        return SignLogic.BIND_NONE;
+    }
+
     /**
      * 统一阶段判定（M3，2026-11-01）。
      *
@@ -21003,7 +21506,8 @@ public final class TGAutoSignCore {
      * D/E/F/C 四入口全部切换到此统一入口，生产链不再有第二套判定逻辑。
      */
     private SignLogic.StageResult judgeWithScopesStage(String prefix, long did, long botDid,
-                                                        String targetId, String reply) {
+                                                        String targetId, String reply,
+                                                        int bindMethod, boolean taskInFlight, int evidenceGrade) {
         try {
             if (reply == null || reply.length() == 0) {
                 return new SignLogic.StageResult(SignLogic.V_UNKNOWN, SignLogic.STAGE_NONE, "", "");
@@ -21053,6 +21557,9 @@ public final class TGAutoSignCore {
             in.failWords = failAll;
             in.dupWords = null;             // 用内置 DUP
             in.userFailWords = (userFail != null && userFail.length > 0) ? userFail : null;
+            in.bindMethod = bindMethod;
+            in.taskInFlight = taskInFlight;
+            in.evidenceGrade = evidenceGrade;
             return SignLogic.decideByStage(in);
         } catch (Throwable t) {
             noteSwallowed("judgeWithScopesStage", t);
@@ -21232,6 +21739,21 @@ public final class TGAutoSignCore {
     }
 
     /**
+     * 命令路径的**详细**诊断（DEBUG 级）。
+     *
+     * 2026-12-13 修复（审计 C4）：peer → dialogId 的解析过程（实类名、逐个重载尝试、
+     * 候选数、peer 全字段转储）以前走 WARN，**每次清理都落盘**。实测 7 分钟内
+     * 14 次清理、每次约 500 字符的字段转储，而 getSendingMessageId 恒为 0
+     * （本就无事可清）——纯噪音，还把真正的结论行淹掉。
+     * 这些详细过程只在解析**失败**时才有排查价值，而失败时 purgePendingCommand
+     * 的「dialogId=0（peerDialogId 失败）」已经是 WARN。所以这里降到 DEBUG：
+     * 界面日志页 / logcat 仍可见，run-*.log 不再被刷屏；结论行维持 WARN。
+     */
+    private void diagCmdDbg(String msg) {
+        try { logd("[命令清理] " + msg); } catch (Throwable ignored) {}
+    }
+
+    /**
      * peer → dialogId。
      *
      * 2026-10-09 修：收藏夹的 peer 是 `TLRPC$TL_inputPeerSelf` ——
@@ -21247,7 +21769,7 @@ public final class TGAutoSignCore {
             if (cn.endsWith("TL_inputPeerSelf") || cn.endsWith("TL_peerSelf")
                     || cn.endsWith("$TL_inputPeerSelf") || cn.endsWith("$TL_peerSelf")) {
                 long self = accountSelfId(acc);
-                diagCmd("peer 是自己（" + cn + "）→ selfId=" + self);
+                diagCmdDbg("peer 是自己（" + cn + "）→ selfId=" + self);
                 return self;
             }
         } catch (Throwable ignored) {}
@@ -21255,8 +21777,8 @@ public final class TGAutoSignCore {
             // 同上：必须走宿主 ClassLoader
             Class<?> cls;
             try { cls = classEx("org.telegram.messenger.DialogObject"); }
-            catch (Throwable t) { diagCmd("DialogObject 类加载失败: " + t); return 0L; }
-            diagCmd("peer 实类=" + peer.getClass().getName());
+            catch (Throwable t) { diagCmdDbg("DialogObject 类加载失败: " + t); return 0L; }
+            diagCmdDbg("peer 实类=" + peer.getClass().getName());
             // 2026-11-08：混淆宿主上方法名（getPeerDialogId → i5.o / i5.n）已改写，
             //   先走符号层按「static + 单参 + 返回 long」结构定位两个重载。
             java.util.List<java.lang.reflect.Method> pdCands = new java.util.ArrayList<java.lang.reflect.Method>();
@@ -21278,10 +21800,10 @@ public final class TGAutoSignCore {
                     mm.setAccessible(true);
                     Object r = mm.invoke(null, peer);
                     long v = (r instanceof Number) ? ((Number) r).longValue() : 0L;
-                    diagCmd("试 " + mm.getParameterTypes()[0].getSimpleName() + " → " + v);
+                    diagCmdDbg("试 " + mm.getParameterTypes()[0].getSimpleName() + " → " + v);
                     if (v != 0L) return v;
                 } catch (Throwable t) {
-                    diagCmd("试 " + mm.getParameterTypes()[0].getSimpleName() + " 抛异常: " + t);
+                    diagCmdDbg("试 " + mm.getParameterTypes()[0].getSimpleName() + " 抛异常: " + t);
                 }
             }
             for (java.lang.reflect.Method mm : cls.getDeclaredMethods()) {
@@ -21293,13 +21815,13 @@ public final class TGAutoSignCore {
                     mm.setAccessible(true);
                     Object r = mm.invoke(null, peer);
                     long v = (r instanceof Number) ? ((Number) r).longValue() : 0L;
-                    diagCmd("试 " + mm.getParameterTypes()[0].getSimpleName() + " → " + v);
+                    diagCmdDbg("试 " + mm.getParameterTypes()[0].getSimpleName() + " → " + v);
                     if (v != 0L) return v;
                 } catch (Throwable t) {
-                    diagCmd("试 " + mm.getParameterTypes()[0].getSimpleName() + " 抛异常: " + t);
+                    diagCmdDbg("试 " + mm.getParameterTypes()[0].getSimpleName() + " 抛异常: " + t);
                 }
             }
-            diagCmd("DialogObject.getPeerDialogId 候选数=" + tried);
+            diagCmdDbg("DialogObject.getPeerDialogId 候选数=" + tried);
             // 兜底：把 peer 的字段全打出来，看真实字段名
             try {
                 StringBuilder sb = new StringBuilder();
@@ -21307,7 +21829,7 @@ public final class TGAutoSignCore {
                     try { sb.append(f.getName()).append("=").append(f.get(peer)).append(" "); }
                     catch (Throwable ignored) {}
                 }
-                diagCmd("peer 字段: " + sb);
+                diagCmdDbg("peer 字段: " + sb);
             } catch (Throwable ignored) {}
             for (java.lang.reflect.Method mm : cls.getDeclaredMethods()) {
                 if (!"getPeerDialogId".equals(mm.getName())) continue;
@@ -24128,7 +24650,7 @@ public final class TGAutoSignCore {
                             } else {
                                 logd("[活动] 非模块发起的回调，不乐观标记 " + u);
                             }
-                            timerHook("TG活动");
+                            timerHook("TG活动", hookAccount);
                             // 用户手动点过但按钮 hook 未捕获时，网络层兜底学习。
                             // 改革：官方版 TG 用 R8 混淆，UI 层 didPressedBotButton 匹配 0 个方法（hook 失效），
                             // 因此网络层这条兜底就是官方版唯一的回调学习入口。
@@ -24216,7 +24738,7 @@ public final class TGAutoSignCore {
                 long _pd2 = resolveDialogIdFromPeer(peer);
                 if (_pd2 != 0L) uid = Long.valueOf(_pd2);
                 if (uid != null) {
-                    timerHook("TG活动");
+                    timerHook("TG活动", hookAccount);
                     final Object fUid = uid;
                     final Object fMsg = msg;
                     mainHandler.post(() -> {
@@ -24293,7 +24815,7 @@ public final class TGAutoSignCore {
 
     /** 用一段回复文本对某个目标做判定（短消息路径用；与长消息判定链同源）。 */
     private void handleReplyText(String prefix, int account, Map<String, Object> m, String text) {
-        handleReplyText(prefix, account, m, text, false);
+        handleReplyText(prefix, account, m, text, false, SignLogic.BIND_NONE, false, SignLogic.GRADE_NONE);
     }
 
     /** 用一段回复文本对某个目标做判定；isMedia=true 表示这是媒体消息（图/贴纸/视频…）。
@@ -24311,7 +24833,8 @@ public final class TGAutoSignCore {
      *    未绑定账号、额度不足…）一律算成成功 —— 用户第二天直接断签。
      *    用户当场质疑「签到失败呢？」，质疑成立。
      */
-    private void handleReplyText(String prefix, int account, Map<String, Object> m, String text, boolean isMedia) {
+    private void handleReplyText(String prefix, int account, Map<String, Object> m, String text, boolean isMedia,
+                                 int bindMethod, boolean taskInFlight, int evidenceGrade) {
         try {
             String id = entryId(m);
             long did = entryDid(m);
@@ -24335,7 +24858,7 @@ public final class TGAutoSignCore {
 
             // ① 统一判定链：失败优先，含所有内置词与用户自定义词
             try {
-                SignLogic.StageResult vd = judgeWithScopesStage(prefix, did, 0L, id, text);
+                SignLogic.StageResult vd = judgeWithScopesStage(prefix, did, 0L, id, text, bindMethod, taskInFlight, evidenceGrade);
                 int v = vd.verdict;
                 String hit = vd.hitWord;
                 if (v == SignLogic.V_SIGNED) {
@@ -24520,6 +25043,7 @@ public final class TGAutoSignCore {
                 return 0;
             }
             int hitAcc = -1; String hitPrefix = null; Map<String, Object> hitTarget = null;
+            boolean hitByReplyTo = false;
             // ── 精确优先：引用回复按 msg_id_ 对上「我们发出的那条」──
             if (replyToId > 0) {
                 for (int slot : accountSlots()) {
@@ -24531,7 +25055,7 @@ public final class TGAutoSignCore {
                         String rid = entryId(m);
                         if (!(isSentPendingFresh(pfx, rid) || isPendingFresh(pfx, rid))) continue;
                         int sent = prefs.getInt(pfx + "msg_id_" + rid, 0);
-                        if (sent > 0 && sent == replyToId) { hitAcc = slot; hitPrefix = pfx; hitTarget = m; break; }
+                        if (sent > 0 && sent == replyToId) { hitAcc = slot; hitPrefix = pfx; hitTarget = m; hitByReplyTo = true; break; }
                     }
                     if (hitTarget != null) break;
                 }
@@ -24587,8 +25111,11 @@ public final class TGAutoSignCore {
             final boolean _isMedia = source != null && source.contains("media");
             jlog("[" + source + "] 命中在等的目标 " + entryId(_tg) + " @" + accountLabel(_acc)
                  + " 正文=" + clip(_txt, 60) + (_isMedia ? "（媒体）" : ""));
+            final int _bindMethod = hitByReplyTo ? SignLogic.BIND_REPLY_TO
+                    : (peerUid > 0L ? SignLogic.BIND_BOT_DID : SignLogic.BIND_PEER_TTL);
+            final boolean _taskInFlight = isSentPendingFresh(_pfx, entryId(_tg));
             mainHandler.post(new Runnable() { @Override public void run() {
-                try { handleReplyText(_pfx, _acc, _tg, _txt, _isMedia); }
+                try { handleReplyText(_pfx, _acc, _tg, _txt, _isMedia, _bindMethod, _taskInFlight, SignLogic.GRADE_CORR); }
                 catch (Throwable t) { noteSwallowed("judgeReplyByPeer.handle", t); }
             } });
             return 1;
@@ -25275,6 +25802,7 @@ public final class TGAutoSignCore {
             // lambda 捕获要求 effectively final：这里做快照
             final long fFromUid = fromUid;
             final boolean fIsGroupPeer = isGroupPeer;
+            final String _rmMethod = rm.method;
             mainHandler.post(() -> {
                 try {
                     // 用 hook 实例锁定的账号；拿不到（旧调用点）才回退全局值
@@ -25480,7 +26008,8 @@ public final class TGAutoSignCore {
                     // verdictDetailScoped 三级都不命中时回退 verdictDetail（含
                     // PERMANENT_FAIL / EXHAUSTED / NON_CONCLUSION / 组合判定），
                     // 因此不削弱原有安全逻辑（失败优先、否定守卫、非结论词）。
-                    SignLogic.StageResult vd = judgeWithScopesStage(prefix, did, scopeBotDid, scopeTargetId, replyText);
+                    SignLogic.StageResult vd = judgeWithScopesStage(prefix, did, scopeBotDid, scopeTargetId, replyText,
+                            bindMethodOf(_rmMethod), isSentPendingFresh(prefix, scopeTargetId), SignLogic.GRADE_CORR);
                     int verdict = vd.verdict;
                     String hitWord = vd.hitWord;
                     logd("[判定] target=" + (scopeTargetId == null ? String.valueOf(did) : scopeTargetId)
@@ -25831,6 +26360,28 @@ public final class TGAutoSignCore {
                         // 措辞要准确：bot 一次交互常发多条消息（先菜单/广告、后结果），
                         // 这条只是"不是签到结果"，**不是最终结论** —— 后续回复仍可能命中。
                         // 以前写"没识别到签到响应，已忽略"，用户看到以为失败了，其实后面会翻盘。
+                        // 2026-12-13 审计 P04：本分支原本只打 logd（DEBUG，**不落盘**）。
+                        // 但「在途目标收到回复却判不出结论」恰恰是最需要留痕的场景 ——
+                        // 实测 01:48:21 的 8814228345：回复在发送后 0.8 秒到达、无任何
+                        // 判定日志，最后被 sweep 判成「回复判不出」，用户只能手动点重试，
+                        // 事后在 run-*.log 里完全查不到原因。
+                        // 只要该目标此刻确有「在途 / 已发出待结论」，就升级为 WARN 落盘。
+                        // 不改变任何判定：只是让事实可查。
+                        try {
+                            boolean _inflightHit = false;
+                            for (Map<String, Object> _mi : judgeTargets) {
+                                if (entryDid(_mi) != did) continue;
+                                String _miid = entryId(_mi);
+                                if (isSentPendingFresh(prefix, _miid) || isPendingFresh(prefix, _miid)) {
+                                    _inflightHit = true;
+                                    break;
+                                }
+                            }
+                            if (_inflightHit) {
+                                logw("【回复判定】" + did + " 在途目标收到回复但判不出结论"
+                                     + "（继续等后续回复，或请人工确认）: " + clip(replyText, 60));
+                            }
+                        } catch (Throwable _eIF) { noteSwallowed("inflight-unknown-log", _eIF); }
                         logd("【回复判定】" + did + (menuHelp
                                 ? " 这是命令菜单/使用说明（不是签到结果，继续等）: "
                                 : " 本条不是签到结果（继续等后续回复）: ") + clip(replyText, 50));
@@ -26807,17 +27358,30 @@ public final class TGAutoSignCore {
     }
 
     /** MessagesController 取不到时的自愈去抖标记（进程内只重跑一次）。 */
-    private static volatile boolean healTriedForMc = false;
+    // ── 2026-12-01 审计修复（P1-1）：从「全进程只试一次」改为「带窗口的有限重试」──
+    //
+    // 旧实现用一个静态布尔 healTriedForMc 只允许自愈一次：只要第一次没救回来
+    // （比如扫描时 IO 忙、或宿主类加载器尚未就绪），本进程内再也不会尝试，
+    // 用户表现为"签到不动了，得杀进程重开"。
+    //
+    // 现在：最多试 MAX_HEAL_TRIES 次，两次之间至少间隔 HEAL_RETRY_GAP_MS。
+    //   仍保留上限 —— 符号真的不存在时不能无限重扫 22k 类。
+    private static final int MAX_HEAL_TRIES = 5;
+    private static final long HEAL_RETRY_GAP_MS = 30_000L;
+    private static volatile int healTriesForMc = 0;
+    private static volatile long healLastAtMs = 0L;
 
     /**
      * 触发一次宿主符号自愈并重解析。返回 true 表示本次真的重跑过（调用方可以重试）。
      * 失败路径专用：正常路径永远不进这里。
      */
     private static boolean healOnceForMessagesController() {
-        if (healTriedForMc) return false;
+        long now = System.currentTimeMillis();
         synchronized (TGAutoSignCore.class) {
-            if (healTriedForMc) return false;
-            healTriedForMc = true;
+            if (healTriesForMc >= MAX_HEAL_TRIES) return false;
+            if (now - healLastAtMs < HEAL_RETRY_GAP_MS) return false;   // 退避中
+            healTriesForMc++;
+            healLastAtMs = now;
         }
         try {
             HostSymbols.forceAutoHeal();
@@ -28195,5 +28759,529 @@ public final class TGAutoSignCore {
         box.addView(card3);
 
     }
+
+    // ══════════════════ 批量群发（BatchSend）══════════════════
+    // 设计要点见 BatchSend.java 顶部注释。这里只做三件事：
+    //   ① 发一条群发消息并拿回执（sendBatchOne，用 TL_messages_sendMessage）
+    //   ② 顺序调度整批（startBatchSend，独立线程 + 抖动间隔 + 可取消）
+    //   ③ 界面（showBatchSend：输入一句话 → 勾选 bot → 一键发送 → 进度页）
+    //
+    // 红线（别踩）：
+    //   · 只发给私聊 bot —— 群/频道在 entry 里就过滤掉；
+    //   · 不写签到状态（last_/opt_/retry_/sent_at_/round_ 一个都不碰），
+    //     否则会把被群发的 bot 的签到状态污染成「已发待判」；
+    //   · 模块自己发出的文本必须 markSelfSentText，否则会被 learnFromNetwork
+    //     学成「待添加」目标。
+
+    /** 群发专用：发一条文本，回调里回报 (响应, 错误)。不写任何签到键。 */
+    private void sendBatchOne(final BatchTask task, final int idx, final BatchSend.Recipient r, final long delayMs) {
+        try {
+            final int account = task.account();
+            final Map<String, Object> entry = findEntryById(r.id, account);
+            Object peer = null;
+            if (entry != null) peer = resolveInputPeerAny(entryDid(entry), account, entryPeerKind(entry));
+            if (peer == null) peer = resolveInputPeerAny(r.did, account, "user");
+            if (peer == null) peer = resolveInputPeer(r.did, account);
+            if (peer == null) {
+                task.markFailed(idx, Lang.tr("取不到该 bot 的会话数据（进会话发一条再试）"));
+                return;
+            }
+            Class<?> sendCls = classEx("org.telegram.tgnet.TLRPC$TL_messages_sendMessage");
+            Object req = newTlObject(sendCls);
+            setFieldVal(req, "peer", peer);
+            setFieldVal(req, "message", task.text());
+            setFieldVal(req, "random_id", random.nextLong());
+            // 自己发的文本要登记，否则网络层 hook 会把它学成新目标
+            try { markSelfSentText(account, r.did, task.text()); } catch (Throwable ignored) {}
+            Object cm = staticInvoke(classEx("org.telegram.tgnet.ConnectionsManager"), "getInstance",
+                    new Class<?>[]{int.class}, new Object[]{account});
+            final int fIdx = idx;
+            Object delegate = newRequestDelegate(new InvocationHandler() {
+                @Override public Object invoke(Object p, Method mm, Object[] a) {
+                    if ("run".equals(mm.getName()) && a != null && a.length >= 2) {
+                        final Object resp = a[0], err = a[1];
+                        mainHandler.post(new Runnable() { @Override public void run() {
+                            try {
+                                if (err != null) {
+                                    int code = 0;
+                                    try { Object c = getFieldValSafe(err, "code"); if (c instanceof Number) code = ((Number)c).intValue(); } catch (Throwable ignored) {}
+                                    String label = BatchSend.errorLabel(code);
+                                    String et = "";
+                                    try { et = strOr(getFieldValSafe(err, "text"), ""); } catch (Throwable ignored) {}
+                                    String why = (label != null ? label : "发送失败") + (et.length() > 0 ? "：" + et : "");
+                                    task.markFailed(fIdx, why);
+                                    logw("[群发] " + r.title + " 失败: " + why);
+                                } else {
+                                    int mid = 0;
+                                    try { mid = extractSentMsgId(resp, account); } catch (Throwable ignored) {}
+                                    task.markSent(fIdx, mid);
+                                    logd("[群发] " + r.title + " 已发送 msg=" + mid);
+                                }
+                            } catch (Throwable t) { noteSwallowed("sendBatchOne.cb", t); }
+                            refreshBatchDialog(task);
+                            // 真·完成判定：全部条目都有结果（成功或失败），
+                            // 且只结算一次（finished 闸）。
+                            if (!task.finished() && task.cursor() >= task.size()) {
+                                task.markFinished();
+                                finishBatch(task);
+                                refreshBatchDialog(task);
+                            }
+                        } });
+                    }
+                    return null;
+                }
+            });
+            invoke(cm, "sendRequest",
+                    new Class<?>[]{classEx("org.telegram.tgnet.TLObject"), classEx("org.telegram.tgnet.RequestDelegate")},
+                    new Object[]{req, delegate});
+        } catch (Throwable t) {
+            task.markFailed(idx, Lang.tf("发送异常: {0}", t));
+            logw("[群发] " + (r == null ? "?" : r.title) + " 异常: " + t);
+            refreshBatchDialog(task);
+            if (!task.finished() && task.cursor() >= task.size()) {
+                task.markFinished();
+                finishBatch(task);
+                refreshBatchDialog(task);
+            }
+        }
+    }
+
+    /** 队列式发送：串行、带抖动间隔、可取消。返回是否真的启动了。 */
+    private boolean startBatchSend(final BatchTask task) {
+        if (task == null || task.size() == 0) return false;
+        if (BatchTask.current() != null && !BatchTask.current().finished()) {
+            toast(Lang.tr("上一次群发还没结束，先等它完成或取消"));
+            return false;
+        }
+        BatchTask.setCurrent(task);
+        Thread th = new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    for (int i = 0; i < task.size(); i++) {
+                        if (task.cancelled()) break;
+                        final BatchSend.Recipient r = new BatchSend.Recipient(
+                                task.get(i).id, task.get(i).did, task.get(i).title, "user");
+                        long d = BatchSend.delayFor(i);
+                        try { if (d > 0) Thread.sleep(d); } catch (InterruptedException ie) { break; }
+                        if (task.cancelled()) break;
+                        final int idx = i;
+                        mainHandler.post(new Runnable() { @Override public void run() {
+                            try { sendBatchOne(task, idx, r, 0L); } catch (Throwable t) { noteSwallowed("batch.send", t); }
+                            refreshBatchDialog(task);
+                        } });
+                    }
+                } catch (Throwable t) { noteSwallowed("startBatchSend", t); }
+                // 2026-12-28 修：这里**不要**直接 markFinished。
+                // 原实现让「循环结束」= 「任务完成」，但此时最后几条的 sendRequest
+                // 回调还没回来（每条间隔 3~5s，是异步的），于是界面立刻显示
+                // 「已完成」而条目仍是「排队中」—— 用户看到的就是「一直排队」。
+                // 完成只能由「全部条目都有结果」这个事实触发（见 sendBatchOne 回调）。
+                refreshBatchDialog(task);
+            }
+        }, "tgas-batch-send");
+        try { th.setDaemon(true); } catch (Throwable ignored) {}
+        th.start();
+        return true;
+    }
+
+    /** 当前正在展示的群发进度任务（用于跨线程刷新判归属；null = 没打开）。 */
+    private volatile BatchTask batchDlgTask = null;
+
+    /**
+     * 进度刷新：如果在看这张任务，就重画列表与统计行。
+     *
+     * 2026-12-28 修：原来判 `batchDlg == null` 就 return —— 但该字段只在
+     * showDialog 返回 Dialog 时才赋值，而且 showDialog 内部的 pushDlg 会
+     * 覆盖 onDismissListener（同一个 Dialog 只允许一个监听器），导致关闭
+     * 后字段清不掉 / 没赋值时整个刷新被跳过。现在**以视图还在窗口上为准**：
+     * batchProgressList 非 null 且 attached，就说明进度页还开着。
+     */
+    private void refreshBatchDialog(final BatchTask task) {
+        try {
+            if (task == null || task != batchDlgTask) return;
+            final LinearLayout list = batchProgressList;
+            if (list == null) return;
+            if (!isAttachedToWindow(list)) return;   // 对话框已关 → 不刷
+            rebuildBatchDialog(task);
+        } catch (Throwable t) { noteSwallowed("refreshBatchDialog", t); }
+    }
+
+    /** 视图是否还挂在窗口上（对话框已关会返回 false）。 */
+    private static boolean isAttachedToWindow(android.view.View v) {
+        try {
+            if (v == null) return false;
+            if (v.isAttachedToWindow()) return true;
+            android.view.ViewParent p = v.getParent();
+            while (p != null) {
+                if (p instanceof android.view.View && ((android.view.View) p).isAttachedToWindow()) return true;
+                p = p.getParent();
+            }
+            return false;
+        } catch (Throwable t) { return false; }
+    }
+
+    /** 一轮结束：汇总一条 toast + 一句日志。 */
+    private void finishBatch(final BatchTask task) {
+        try {
+            int[] c = task.tally();
+            String msg = task.cancelled()
+                    ? Lang.tf("群发已取消：成功 {0} · 失败 {1}", c[0], c[1])
+                    : Lang.tf("群发完成：成功 {0} · 失败 {1}", c[0], c[1]);
+            toast(msg);
+            jlog("[群发] " + msg + " · 目标 " + task.size() + " 个 · 账号=" + accountLabel(task.account()));
+        } catch (Throwable ignored) {}
+    }
+
+    // ── 群发界面 ────────────────────────────────────────────────
+    // 结构（从下往上）：
+    //   showBatchSend  →  composeBatch（输入一句话 + 勾选 bot + 发送）
+    //                   ↘ 确认对话框 → 建 BatchTask → startBatchSend
+    //                   ↘ 进度对话框（rebuildBatchDialog 逐条刷新）
+
+    /** 进度页的列表容器：重画时只替换它的子视图，不重建整个对话框。 */
+    private volatile LinearLayout batchProgressList = null;
+    private volatile TextView batchProgressHead = null;
+
+    /** 进度对话框（打开 = 监视一个 BatchTask）。 */
+    private void showBatchProgress(final Activity act, final BatchTask task) {
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Theme.dp(act, 14), Theme.dp(act, 8), Theme.dp(act, 14), Theme.dp(act, 8));
+
+        // 顶部：一句话预览（被发给所有人，加引号区分「这是内容」）
+        TextView txt = new TextView(act);
+        txt.setTextSize(Theme.TS_BODY);
+        txt.setTextColor(Theme.termTxt(act));
+        txt.setTypeface(Theme.mono());
+        String t = task.text();
+        if (t.length() > 64) t = t.substring(0, 64) + "…";
+        txt.setText("- " + t + " -");
+        txt.setPadding(Theme.dp(act, 6), 0, Theme.dp(act, 6), Theme.dp(act, 8));
+        box.addView(txt);
+
+        TextView head = new TextView(act);
+        head.setTextSize(Theme.TS_CAPTION);
+        head.setTextColor(Theme.termMuted(act));
+        head.setTypeface(Theme.mono());
+        box.addView(head);
+        batchProgressHead = head;
+
+        LinearLayout list = new LinearLayout(act);
+        list.setOrientation(LinearLayout.VERTICAL);
+        box.addView(list);
+        batchProgressList = list;
+
+        // 底部：取消（只有进行中才可点）
+        LinearLayout foot = new LinearLayout(act);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        foot.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        foot.setPadding(0, Theme.dp(act, 10), 0, 0);
+        Button cancel = mkBtn(act);
+        withIconText(act, cancel, "x", "取消剩余");
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                task.cancel();
+                // 取消后：未发出的条永远停在 QUEUED，cursor() 追不上 size() ——
+                // 若不主动收尾，界面会一直停在「发送中」。这里立刻结算一次。
+                if (!task.finished()) {
+                    task.markFinished();
+                    finishBatch(task);
+                }
+                rebuildBatchDialog(task);
+            }
+        });
+        foot.addView(cancel, new LinearLayout.LayoutParams(0, -2, 1f));
+        box.addView(foot);
+
+        android.widget.ScrollView scv = new android.widget.ScrollView(act);
+        scv.addView(box);
+        // 注意：showDialog 内部的 pushDlg 会覆盖同一个 Dialog 的 dismiss 监听器，
+        // 所以这里不靠 onClose 清理 —— 刷新改用「视图是否还挂在窗口上」判断。
+        showDialog(act, "群发进度", scv, "关闭");
+        batchDlgTask = task;
+        rebuildBatchDialog(task);
+    }
+
+    /** 逐条重画进度（同一任务）。dialog 关掉后自动停止刷新。 */
+    private void rebuildBatchDialog(final BatchTask task) {
+        try {
+            final LinearLayout list = batchProgressList;
+            final TextView head = batchProgressHead;
+            if (list == null || task == null || batchDlgTask != task) return;
+            if (!isAttachedToWindow(list)) return;   // 对话框已关：不再重画
+            final Activity act = (Activity) list.getContext();
+            final int[] c = task.tally();
+            final int total = task.size();
+            final int done = c[0] + c[1];
+            final int cur = task.cursor();
+            if (head != null) {
+                String st = task.cancelled() ? "已取消" : (task.finished() ? "已完成" : "发送中");
+                head.setText(Lang.tf("第 {0}/{1} 条 · 成功 {2} · 失败 {3} · {4}",
+                        Math.min(cur, total), total, c[0], c[1], st));
+            }
+            list.removeAllViews();
+            java.util.List<BatchTask.Item> snap = task.snapshot();
+            for (int i = 0; i < snap.size(); i++) {
+                final BatchTask.Item it = snap.get(i);
+                LinearLayout row = new LinearLayout(act);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                row.setPadding(Theme.dp(act, 4), Theme.dp(act, 7), Theme.dp(act, 4), Theme.dp(act, 7));
+
+                // 状态点
+                TextView dot = new TextView(act);
+                dot.setTextSize(Theme.TS_CAPTION);
+                dot.setTypeface(Theme.mono());
+                int col = it.isSent() ? Theme.termGreen(act)
+                        : it.isFailed() ? Theme.termPink(act) : Theme.termMuted(act);
+                dot.setTextColor(col);
+                dot.setText(it.isSent() ? "●" : (it.isFailed() ? "✕" : "○"));
+                dot.setPadding(0, 0, Theme.dp(act, 8), 0);
+                row.addView(dot, new LinearLayout.LayoutParams(-2, -2));
+
+                // 名字 + 状态
+                LinearLayout mid = new LinearLayout(act);
+                mid.setOrientation(LinearLayout.VERTICAL);
+                TextView nm = new TextView(act);
+                nm.setTextSize(Theme.TS_BODY);
+                nm.setTextColor(it.isFailed() ? Theme.termMuted(act) : Theme.termTxt(act));
+                nm.setTypeface(Theme.mono());
+                nm.setSingleLine(true);
+                nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                nm.setText(it.title == null || it.title.length() == 0 ? ("#" + it.did) : it.title);
+                mid.addView(nm);
+                TextView sub = new TextView(act);
+                sub.setTextSize(Theme.TS_CAPTION);
+                sub.setTextColor(it.isFailed() ? Theme.termPink(act) : Theme.termMuted(act));
+                sub.setTypeface(Theme.text());
+                sub.setSingleLine(true);
+                sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                sub.setText(it.isFailed() ? (it.err == null ? Lang.tr("失败") : it.err)
+                        : (it.isSent() ? Lang.tr("已发送") : Lang.tr("排队中")));
+                mid.addView(sub);
+                row.addView(mid, new LinearLayout.LayoutParams(0, -2, 1f));
+                list.addView(row);
+
+                View div = new View(act);
+                div.setBackgroundColor(Theme.line(act));
+                list.addView(div, new LinearLayout.LayoutParams(-1, 1));
+            }
+            if (done >= total && total > 0) {
+                // 全部收尾：把取消按钮换成完成提示
+                if (head != null) {
+                    head.setText(Lang.tf("全部完成 · 成功 {0} · 失败 {1}", c[0], c[1]));
+                }
+            }
+        } catch (Throwable t) { noteSwallowed("rebuildBatchDialog", t); }
+    }
+
+    /** 群发入口：一句话 + 勾选 bot + 一键发送。 */
+    private void showBatchSend(final Activity act) {
+        if (act == null) { toast("请在 TG 界面使用 /jmb"); return; }
+        // 上一条还在跑：直接切到进度页（而不是让用户以为点没反应）
+        BatchTask running = BatchTask.current();
+        if (running != null && !running.finished()) { showBatchProgress(act, running); return; }
+
+        final int account = currentAccount();
+        final List<Map<String, Object>> all = new ArrayList<Map<String, Object>>();
+        try { loadTargetsInto(accountPrefix(account), all); } catch (Throwable ignored) {}
+        // 只留私聊 bot（群/频道一律不参与群发）
+        final List<BatchSend.Recipient> pool = new ArrayList<BatchSend.Recipient>();
+        final List<Map<String, Object>> raw = new ArrayList<Map<String, Object>>();
+        for (Map<String, Object> m : all) {
+            if ("chat".equals(entryPeerKind(m))) continue;
+            long did = entryDid(m);
+            if (did <= 0) continue;
+            String title = targetTitle(did);
+            pool.add(new BatchSend.Recipient(entryId(m), did, title, "user"));
+            raw.add(m);
+        }
+        if (pool.isEmpty()) {
+            toast(Lang.tr("当前账号还没有私聊 bot 目标，先去「添加目标」加几个"));
+            return;
+        }
+
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Theme.dp(act, 14), Theme.dp(act, 8), Theme.dp(act, 14), Theme.dp(act, 8));
+
+        // ① 一句话输入（多行，等宽——和项目整体终端风一致）
+        sectionHeader(box, act, "发送内容");
+        final EditText input = adInput(act, "例如：今天有空吗？", 3);
+        input.setMinLines(2);
+        input.setMaxLines(5);
+        box.addView(input, new LinearLayout.LayoutParams(-1, -2));
+
+        final TextView count = new TextView(act);
+        count.setTextSize(Theme.TS_CAPTION);
+        count.setTextColor(Theme.termMuted(act));
+        count.setTypeface(Theme.mono());
+        count.setPadding(Theme.dp(act, 4), Theme.dp(act, 4), 0, 0);
+        count.setText(Lang.tf("0 / {0} 字", BatchSend.MAX_TEXT));
+        box.addView(count);
+
+        // ② 收件人
+        sectionHeader(box, act, "发给谁");
+        final TextView picked = new TextView(act);
+        picked.setTextSize(Theme.TS_CAPTION);
+        picked.setTextColor(Theme.termMuted(act));
+        picked.setTypeface(Theme.mono());
+        picked.setText(Lang.tf("已选 0 / {0} 个 bot", pool.size()));
+        picked.setPadding(Theme.dp(act, 2), 0, 0, Theme.dp(act, 6));
+        box.addView(picked);
+
+        final List<android.widget.CheckBox> cbs = new ArrayList<android.widget.CheckBox>();
+        final Runnable refreshPicked = new Runnable() {
+            @Override public void run() {
+                int n = 0;
+                for (android.widget.CheckBox c : cbs) if (c.isChecked()) n++;
+                picked.setText(Lang.tf("已选 {0} / {1} 个 bot", n, pool.size()));
+                picked.setTextColor(n > 0 ? Theme.termCyan(act) : Theme.termMuted(act));
+            }
+        };
+
+        for (int i = 0; i < pool.size(); i++) {
+            final BatchSend.Recipient r = pool.get(i);
+            android.widget.CheckBox cb = new android.widget.CheckBox(act);
+            String label = (r.title == null || r.title.length() == 0 ? String.valueOf(r.did) : r.title)
+                    + "  (" + r.did + ")";
+            cb.setText(label);
+            cb.setTextSize(Theme.TS_SECOND);
+            cb.setTextColor(Theme.termTxt(act));
+            cb.setTypeface(Theme.mono());
+            cb.setPadding(Theme.dp(act, 4), Theme.dp(act, 6), Theme.dp(act, 4), Theme.dp(act, 6));
+            cb.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+                @Override public void onCheckedChanged(android.widget.CompoundButton b, boolean on) { refreshPicked.run(); }
+            });
+            // 默认全选？不 —— 默认一个都不选，避免用户没看清就全发。
+            cbs.add(cb);
+        }
+
+        // 工具行：全选 / 全不选
+        LinearLayout tools = new LinearLayout(act);
+        tools.setOrientation(LinearLayout.HORIZONTAL);
+        tools.setPadding(0, 0, 0, Theme.dp(act, 4));
+        Button selAll = mkBtn(act);
+        selAll.setText(Lang.tr("全选"));
+        selAll.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { for (android.widget.CheckBox c : cbs) c.setChecked(true); refreshPicked.run(); }
+        });
+        Button selNone = mkBtn(act);
+        selNone.setText(Lang.tr("全不选"));
+        selNone.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { for (android.widget.CheckBox c : cbs) c.setChecked(false); refreshPicked.run(); }
+        });
+        tools.addView(selAll, new LinearLayout.LayoutParams(0, -2, 1f));
+        tools.addView(new android.widget.Space(act), new LinearLayout.LayoutParams(Theme.dp(act, 8), 1));
+        tools.addView(selNone, new LinearLayout.LayoutParams(0, -2, 1f));
+        box.addView(tools);
+
+        android.widget.ScrollView listScroll = new android.widget.ScrollView(act);
+        LinearLayout listBox = new LinearLayout(act);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        for (android.widget.CheckBox c : cbs) listBox.addView(c);
+        listScroll.addView(listBox);
+        int listH = Math.min(Theme.dp(act, 240), Theme.dp(act, 46 * Math.min(cbs.size(), 6)));
+        box.addView(listScroll, new LinearLayout.LayoutParams(-1, listH));
+
+        // ③ 发送按钮
+        Button send = mkBtnPrimary(act);
+        withIconText(act, send, "bolt", "发送", Theme.onPrimary(act));
+        send.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                final String text = input.getText() == null ? "" : input.getText().toString();
+                String prob = BatchSend.textProblem(text);
+                if (prob != null) { toast(Lang.tr(prob)); return; }
+                List<BatchSend.Recipient> chosen = new ArrayList<BatchSend.Recipient>();
+                for (int i = 0; i < cbs.size(); i++) if (cbs.get(i).isChecked()) chosen.add(pool.get(i));
+                List<BatchSend.Recipient> finalList = BatchSend.toRecipients(chosen);
+                if (finalList.isEmpty()) { toast(Lang.tr("还没勾选任何 bot")); return; }
+                confirmBatchSend(act, text, finalList);
+            }
+        });
+        box.addView(send);
+
+        // 一段提示（说明只发私聊 bot、有间隔）
+        TextView tip = new TextView(act);
+        tip.setTextSize(Theme.TS_CAPTION);
+        tip.setTextColor(Theme.termMuted(act));
+        tip.setTypeface(Theme.text());
+        tip.setPadding(0, Theme.dp(act, 8), 0, 0);
+        tip.setText(Lang.tr("只发私聊 bot，不发群。每条间隔几秒，避免触发限流。"));
+        box.addView(tip);
+
+        // 输入框字数计数
+        input.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(android.text.Editable e) {
+                int n = e == null ? 0 : e.length();
+                count.setText(Lang.tf("{0} / {1} 字", n, BatchSend.MAX_TEXT));
+                count.setTextColor(n > BatchSend.MAX_TEXT ? Theme.termPink(act) : Theme.termMuted(act));
+            }
+        });
+
+        showDialog(act, "群发文本", box, "关闭");
+    }
+
+    /** 确认后：建任务 → 起线程 → 切进度页。 */
+    private void confirmBatchSend(final Activity act, final String text, final List<BatchSend.Recipient> list) {
+        // 二次确认：把「发给谁」完整列出来（不只显示 N 个）
+        StringBuilder names = new StringBuilder();
+        int show = Math.min(list.size(), 12);
+        for (int i = 0; i < show; i++) {
+            BatchSend.Recipient r = list.get(i);
+            if (names.length() > 0) names.append("\n");
+            names.append("· ").append(r.title == null || r.title.length() == 0 ? ("#" + r.did) : r.title);
+        }
+        if (list.size() > show) names.append("\n· …还有 ").append(list.size() - show).append(" 个");
+
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Theme.dp(act, 16), Theme.dp(act, 8), Theme.dp(act, 16), Theme.dp(act, 8));
+
+        TextView q = new TextView(act);
+        q.setTextSize(Theme.TS_BODY);
+        q.setTextColor(Theme.termTxt(act));
+        q.setTypeface(Theme.mono());
+        String shown = text.length() > 80 ? text.substring(0, 80) + "…" : text;
+        q.setText(Lang.tf("将向 {0} 个 bot 发送：\n{1}", list.size(), shown));
+        box.addView(q);
+
+        TextView who = new TextView(act);
+        who.setTextSize(Theme.TS_CAPTION);
+        who.setTextColor(Theme.termMuted(act));
+        who.setTypeface(Theme.mono());
+        who.setText(names.toString());
+        who.setPadding(0, Theme.dp(act, 8), 0, Theme.dp(act, 8));
+        box.addView(who);
+
+        TextView est = new TextView(act);
+        est.setTextSize(Theme.TS_CAPTION);
+        est.setTextColor(Theme.termCyan(act));
+        est.setTypeface(Theme.mono());
+        est.setText(Lang.tf("预计耗时约 {0} 秒 · 期间可取消", BatchSend.estimateSeconds(list.size())));
+        box.addView(est);
+
+        Button go = mkBtnPrimary(act);
+        withIconText(act, go, "bolt", "确认发送", Theme.onPrimary(act));
+        go.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    final BatchTask task = new BatchTask(System.currentTimeMillis(), text, accountOfCurrent());
+                    for (BatchSend.Recipient r : list) task.add(r.id, r.did, r.title);
+                    showBatchProgress(act, task);
+                    startBatchSend(task);
+                } catch (Throwable t) {
+                    toast(Lang.tf("群发启动失败: {0}", t));
+                }
+            }
+        });
+        box.addView(go);
+        showDialog(act, "确认群发", box, "取消");
+    }
+
+    /** 当前账号（确认后任务钉死账号，执行时不再读 currentAccount）。 */
+    private int accountOfCurrent() { return currentAccount(); }
 
 }

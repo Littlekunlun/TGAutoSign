@@ -1,6 +1,208 @@
 # 更新日志
 
-> 1.7.4 – 1.7.8 期间的构建**均未发版**，其记录已移至 [`docs/CHANGELOG-unreleased-172-178.md`](docs/CHANGELOG-unreleased-172-178.md)。
+## 1.7.6 (176) — 2026-12-29
+
+> 本版围绕「自动完成签到、减少人工干预」重做失败后的重试链路，并修正触发决策、发送节奏与固定时刻约束中的若干缺陷；同时新增批量群发文本与目标会话跳转。
+
+### 新增功能 · Added
+
+- **新增批量群发文本**
+  *Added batch text messaging.*
+  在管理面板「签到」区新增「群发文本」入口，可为当前账号下的目标批量发送同一段文本，支持任务排队、取消与刷新结算。
+
+- **新增目标会话跳转**
+  *Added opening a target's chat.*
+  目标列表提供「打开会话」操作，优先使用应用内深链跳转至对应 Bot 对话，失败时回退系统解析链接，不再跳出到外部客户端。
+
+- **新增待确认冷却到期自动解除**
+  *Added automatic release of pending-confirmation targets after cooldown.*
+  被标记「待确认」的目标不再永久冻结：置位后经过 20 分钟冷却且当日发送次数未达上限时自动解除状态，由心跳重新发送。此前待确认只能由用户手动重试解除。
+
+- **新增自动重试的独立触发通道**
+  *Added a dedicated trigger path for automatic retry.*
+  自动解除后立即排定一次发送，不再等待下一轮心跳；该通道不受自动检查冷却限制，同时仍受发送次数上限、重试次数上限、退避与账号停用等闸门约束。
+
+### 改进 · Changed
+
+- **自动重试遵守目标固定时刻**
+  *Automatic retry now respects per-target fixed times.*
+  「自动重试」不再享有手动签到的豁免，设有固定时刻的目标不会因自动重试而提前发送。
+
+- **用户主动打开 TG 不再被自动检查冷却拦截**
+  *Opening Telegram no longer gets blocked by the auto-check cooldown.*
+  定时关闭且开启上线即查时，每次打开 TG 均立即执行检查与补签；重复触发由 90 秒合并窗口与已签、在途、发送上限闸门约束。心跳、网络恢复等非打开触发的冷却保持不变。
+
+- **固定时刻改为目标级判定**
+  *Fixed-time gating is now evaluated per target.*
+  账号内只要还存在未设固定时刻的未签目标，就不会因个别目标的固定时刻而整批延后；未到点的目标仍逐个跳过。
+
+- **菜单与图标整理**
+  *Menu and icon reorganization.*
+  「排除管理」移入「更多功能 → 目标」；文档、日历、账单类图标按描边自适应缩放并内缩重绘。
+
+### 修复 · Fixed
+
+- **修复发送间隔约束在系统冻结恢复后失效**
+  *Fixed send spacing failing after the process resumes from system freeze.*
+  发送间隔改由真正的发送动作认领槽位控制，相邻发送不少于 1.5 秒；进程被冻结后积压的任务依次执行，不再同秒集中发出触发服务端限流。
+
+- **修复发送触发的账号归属错误**
+  *Fixed wrong account attribution for send-triggered checks.*
+  网络请求触发的检查改为使用该请求所属的连接账号，不再使用界面当前账号，避免在一个账号的请求中触发另一个账号的签到。
+
+- **修复自动重试重复发送当日已签目标**
+  *Fixed automatic retry re-sending targets already signed today.*
+  自动重试与「全部签到」使用同一跳过规则，当日已签目标不再被重复发送。
+
+- **修复自动解除后目标被重新标记为待确认**
+  *Fixed targets being re-marked pending right after automatic release.*
+  解除时同步清理上一轮的发送记录、退避与静默计数、轮次证据及连续未回复计数，并与手动重试的清理范围对齐；「Bot 已回复」这一事实证据保留不变。
+
+- **修复待确认置位时间缺失导致无法自动解除**
+  *Fixed missing pending timestamps preventing automatic release.*
+  所有待确认写入点均记录置位时间；对缺少该时间的历史数据以当日零点作为起点判定冷却。
+
+- **修复删除目标后残留待确认时间戳键**
+  *Fixed leftover pending-timestamp keys after target deletion.*
+  待确认时间戳键纳入孤儿键清理范围。
+
+- **修复批量群发长期停留在排队状态**
+  *Fixed batch messaging getting stuck in queued state.*
+  修正任务状态流转，以及取消、刷新时的结算逻辑。
+
+- **修复槽位等待期间重复触发同一目标**
+  *Fixed duplicate queueing of the same target during the send-slot wait.*
+  等待发送槽位期间将目标登记为在途，短时间内的重复点击不会再次排入。
+
+### 测试 · Testing
+
+- **补充逻辑测试与源码守卫**
+  *Added logic tests and source-level guards.*
+  覆盖发送槽位间隔、待确认冷却判定、触发策略（固定时刻与冷却分支）、批量任务状态流转，以及待确认时间戳、自动重试跳过已签、自动重试遵守固定时刻等必须满足的约束。
+
+### 兼容性验证 · Verified hosts
+
+- Telegram 13.4.6 (74211)
+
+## 1.7.5 (175) — 2026-12-15
+
+> 本版重构签到回复判定体系，将「签到语境」与「成功证据」分离：签到语境由触发动作与回复关联建立，不再强制要求回复文本包含签到关键词；同时保留全部失败、否定、公告、教程等安全守卫，杜绝关联推测或模糊完成词造成的假成功。
+
+### 判定体系 · Verdict
+
+- **重构签到回复判定，将签到语境与成功证据分离**
+  *Reworked sign-in reply verdict to separate sign context from success evidence.*
+  此前判定要求回复文本本身包含签到关键词（签到/打卡/领取等），导致 Bot 已真实签到、但回复不含签到词时被误判为「判断不出」。现在签到语境由触发动作建立，不再依赖回复文本中的关键词。
+
+- **新增回复关联上下文透传，覆盖全部判定入口**
+  *Added reply-association context pass-through across all verdict entry points.*
+  为判定引擎注入回复关联方式、任务在途状态与关联证据等级；就地对答、规则测试器、短消息、长消息链四条入口统一透传，避免遗漏路径静默退化。
+
+- **新增可靠关联的语境放行裁定**
+  *Added a context-release decision for reliable reply association.*
+  仅消息级精确关联（引用回复对上发出消息）与「绑定 Bot 且当前任务在途」两类关联可补足签到语境；会话时间窗、兜底、多候选冲突等启发式关联一律保守不放行。
+
+- **新增动作完成类成功证据**
+  *Added action-completion as a success evidence class.*
+  在可靠关联补足语境的前提下，「操作成功」「已完成」「已处理」「办妥」等陈述动作完成、但不含签到关键词的回复可识别为签到成功；不再依赖逐 Bot 追加关键词。
+
+- **明确受理与完成的边界，受理不判成功**
+  *Clarified the boundary between acknowledgment and completion; acknowledgment is not treated as success.*
+  「收到」「好的」「已受理」「正在处理」等受理类回复不判为成功，维持「判断不出」并进入待确认流程，杜绝把请求受理误判为签到完成。
+
+### 安全守卫 · Safety
+
+- **保留并强化失败证据优先级**
+  *Preserved and reinforced failure-evidence priority.*
+  明确失败、永久失败、次数耗尽、未完成等判定阶段优先于成功侧；关联绑定不能推翻失败证据。
+
+- **保留否定、公告、教程、帮助、面板过滤**
+  *Preserved negation, announcement, tutorial, help, and panel filtering.*
+  关联语境放行仅摘除「回复必须含签到词」这一层，其余安全守卫原样生效，公告、教程、帮助文本不会因关联被误判为成功。
+
+- **强化持久化安全门控**
+  *Strengthened persistence safety gating.*
+  仅合法成功判定进入签到成功持久化流程；受理、判断不出、失败等结果不更新签到状态、成功统计与任务游标，避免误持久化。
+
+### 测试与验证 · Testing
+
+- **新增触发语境绑定专项测试**
+  *Added dedicated tests for trigger-context binding.*
+  覆盖可靠关联与完成词、受理回复、失败回复、延迟回复、多账号、多任务并发、公告与教程等场景，同时校验判定结果、证据等级与持久化门控。
+
+- **完成真机运行验证**
+  *Completed on-device verification.*
+  验证修复版本安装、模块运行、既有判定链与安全闸门；确认真实签到成功可识别、菜单与命令类回复不被误判为成功，多账号隔离与重试行为正常。
+
+> 本版针对两类问题进行修复：Telegram 13.4 起宿主内部类结构调整导致的兼容性失效，以及多账号场景下账号数量与签到目标统计不一致。
+
+### Telegram 兼容性 · Compatibility
+
+- **重构宿主内部符号识别机制，降低对固定包名结构的依赖**
+  *Reworked internal host symbol identification to reduce reliance on a fixed package structure.*
+  Telegram 13.4 将业务类移出原命名空间后，符号识别会整体失效；现在可正常识别。
+
+- **优化符号缓存机制，增加宿主构建指纹校验**
+  *Improved the symbol cache with host build fingerprint validation.*
+  缓存记录宿主构建指纹，在换包或换渠道后降低缓存误用风险。
+
+- **改进符号解析失败后的自动重试与恢复机制**
+  *Improved automatic retry and recovery after symbol resolution failures.*
+  符号解析失败后可自动重试并恢复，连续失败时做退避，避免反复扫描占用资源。
+
+- **增加宿主结构解析超时控制，完善异常处理**
+  *Added a timeout for host structure parsing and improved exception handling.*
+  异常情况下不会长时间阻塞。
+
+- **优化兼容性诊断信息，便于定位宿主版本变化引起的问题**
+  *Improved compatibility diagnostics for locating issues caused by host version changes.*
+
+### 多账号管理 · Multiple accounts
+
+- **修复部分环境下账号数量统计异常的问题**
+  *Fixed incorrect account counts in some environments.*
+
+- **统一真实账号槽位的识别与统计口径**
+  *Unified the source of truth for real account slots and their statistics.*
+
+- **改进非连续账号槽位的识别与处理**
+  *Improved detection and handling of non-contiguous account slots.*
+  部分客户端登录多个账号时槽位编号不连续，此前可能导致读取到错误账号的数据。
+
+- **修正宿主账号数量异常上报导致的虚假账号条目问题**
+  *Fixed phantom account entries caused by abnormal account counts reported by the host.*
+
+### 签到目标与数据展示 · Targets and data display
+
+- **修复账号统计与签到目标数量不一致的问题**
+  *Fixed inconsistency between account statistics and target counts.*
+
+- **优化多账号场景下的数据统计一致性**
+  *Improved data consistency in multi-account scenarios.*
+
+- **完善账号识别及诊断信息**
+  *Improved account identification and diagnostic information.*
+  日志中分别标注实际账号数与宿主上报数。
+
+### 稳定性与测试 · Stability and testing
+
+- **增加宿主兼容性回归检查**
+  *Added host compatibility regression checks.*
+
+- **完善账号识别与候选匹配测试**
+  *Improved tests for account identification and candidate matching.*
+
+- **增加异常场景下的安全处理检查**
+  *Added checks for safe handling in abnormal scenarios.*
+  宿主安装包缺失、损坏或结构不完整时，模块安全降级而非产生错误结果。
+
+- **将相关检查纳入构建验证流程**
+  *Integrated the above checks into the build verification pipeline.*
+
+### 兼容性验证 · Verified hosts
+
+- Telegram 13.3.1 (73461)
+- Telegram 13.4.0 (73711)
 
 ## 1.7.3 (173) — 2026-11-29
 

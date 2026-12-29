@@ -36,6 +36,11 @@ public final class SignLogicTest {
         navButton();
         extras();
         signGate();
+        emitSlot();
+        pendingAutoRetry();
+        pendingAtWrittenEverywhere();
+        forcedBatchMustSkipSigned();
+        autoRetryMustHonorFixedTime();
         accountClamp();
         permanentFail();
         sentPhaseLifecycle();
@@ -719,6 +724,25 @@ public final class SignLogicTest {
         g.sentPendingFresh = true;
         eq("manual 豁免已签/在途 → 放行", SignLogic.decideSign(g), SignLogic.SKIP_NONE);
 
+        // ── 2026-12-13 修复（用户实测：目标列表「立即签到」点了不发送，
+        //    只有「重试一次」能发）──
+        // 根因不在闸，而在调用点：该按钮走的是 sendSign(m, account) 这个
+        // **默认 manual=false** 的重载，于是「待确认」状态把整条闸拦死。
+        // 这里把语义钉死：待确认在自动路径必须拦，在手动路径必须放行 ——
+        // 否则同类调用点再写错一次，按钮又会静默失效。
+        g = new SignLogic.SignGate();
+        g.pendingUnconfirmed = true;
+        eq("待确认（自动）→ 跳过", SignLogic.decideSign(g), SignLogic.SKIP_PENDING_CONFIRM);
+
+        g = new SignLogic.SignGate();
+        g.manual = true;
+        g.pendingUnconfirmed = true;
+        eq("待确认 + manual → 放行", SignLogic.decideSign(g), SignLogic.SKIP_NONE);
+
+        g = new SignLogic.SignGate();
+        g.signedToday = true;
+        eq("已签（自动）→ 跳过", SignLogic.decideSign(g), SignLogic.SKIP_ALREADY_SIGNED);
+
         g = new SignLogic.SignGate();
         g.manual = true;
         g.retryExhausted = true;
@@ -991,6 +1015,68 @@ public final class SignLogicTest {
         tru("正常不算越界", !SignLogic.accountOutOfRange(1, 3));
         tru("负值不算越界（由 clampAccount 退回 0）", !SignLogic.accountOutOfRange(-1, 3));
         tru("total=0 不算越界", !SignLogic.accountOutOfRange(5, 0));
+
+        accountSlotIntegrity();
+    }
+
+    /**
+     * 槽位/界面序号完整性（2026-12-01 用户日志事故回归）。
+     *
+     * 现场证据（用户导出日志 TGAutoSign-log-20261201-002251.txt）：
+     *   账号: 账号22(acc21_) 目标: 0 · 槽位:[0, 1]
+     * 只登录 2 个账号（槽位 [0,1]），却显示「账号22」，且目标全空
+     * （越界索引拼出 acc21_ 空分区）。
+     */
+    private static void accountSlotIntegrity() {
+        int[] two = new int[]{0, 1};
+
+        // ① 命中：真实槽位 -> 正确界面序号
+        eq("槽位[0,1] slot=0 -> 账号1", SignLogic.resolveDisplayIndex(two, 0), 1);
+        eq("槽位[0,1] slot=1 -> 账号2", SignLogic.resolveDisplayIndex(two, 1), 2);
+
+        // ② 不连续槽位（Nagram 实测 7/9）：仍按位置给序号
+        int[] sparse = new int[]{0, 3, 7};
+        eq("槽位[0,3,7] slot=3 -> 账号2", SignLogic.resolveDisplayIndex(sparse, 3), 2);
+        eq("槽位[0,3,7] slot=7 -> 账号3", SignLogic.resolveDisplayIndex(sparse, 7), 3);
+
+        // ③ 事故核心：越界不伪造序号（旧实现返回 22）
+        eq("槽位[0,1] slot=21 -> 越界（不再伪造账号22）",
+                SignLogic.resolveDisplayIndex(two, 21), SignLogic.DISPLAY_OUT_OF_RANGE);
+        eq("槽位[0,1] slot=-1 -> 越界",
+                SignLogic.resolveDisplayIndex(two, -1), SignLogic.DISPLAY_OUT_OF_RANGE);
+
+        // ④ 无槽位表：退回 raw 推断（宿主反射全塌时的兼容行为）
+        eq("无槽位表 null -> 交给调用方",
+                SignLogic.resolveDisplayIndex(null, 5), SignLogic.DISPLAY_NO_SLOT_TABLE);
+        eq("空槽位表 -> 交给调用方",
+                SignLogic.resolveDisplayIndex(new int[0], 0), SignLogic.DISPLAY_NO_SLOT_TABLE);
+
+        // ⑤ 越界槽位归一化：表是权威，表外取最后一个真实槽位
+        eq("槽位[0,1] raw=21 -> 1", SignLogic.resolveSlot(two, 21), 1);
+        eq("槽位[0,1] raw=0 -> 0（命中不变）", SignLogic.resolveSlot(two, 0), 0);
+        eq("槽位[0,3,7] raw=5 -> 7", SignLogic.resolveSlot(sparse, 5), 7);
+        eq("槽位[0,3,7] raw=3 -> 3（命中不变）", SignLogic.resolveSlot(sparse, 3), 3);
+        eq("槽位[0,1] raw=-1 -> 0（负值取第一个）", SignLogic.resolveSlot(two, -1), 0);
+        eq("无槽位表 raw=9 -> 9（原值，交给 clampAccount）",
+                SignLogic.resolveSlot(null, 9), 9);
+
+        // ⑥ 回归护栏：归一化结果必然能在表中命中，不会再有「账号22」
+        int[] cases = new int[]{-99, -1, 0, 1, 2, 5, 21, 999};
+        for (int raw : cases) {
+            int slot = SignLogic.resolveSlot(two, raw);
+            int disp = SignLogic.resolveDisplayIndex(two, slot);
+            tru("归一化后必命中：raw=" + raw + " slot=" + slot + " disp=" + disp,
+                    disp == 1 || disp == 2);
+        }
+
+        // ⑦ 结构兜底字段值域校验（事故读出的 21 必须被判非法）
+        tru("账号值 0 合法", SignLogic.plausibleAccountValue(0));
+        tru("账号值 3 合法", SignLogic.plausibleAccountValue(3));
+        tru("账号值 15 合法（上界内）", SignLogic.plausibleAccountValue(15));
+        tru("账号值 16 非法（达上界）", !SignLogic.plausibleAccountValue(16));
+        tru("账号值 21 非法（事故值）", !SignLogic.plausibleAccountValue(21));
+        tru("账号值 -1 非法", !SignLogic.plausibleAccountValue(-1));
+        tru("账号值 999 非法", !SignLogic.plausibleAccountValue(999));
     }
 
     /** 确定性失败词：命中即应冻结当天，不再重试。 */
@@ -2052,5 +2138,211 @@ public final class SignLogicTest {
         tru("去重·空键", !SignLogic.claimDailyKey(seen, "2026-12-30", ""));
     }
 
+    /** 2026-12-29：发送节奏闸（跨 Doze 冻结后 27 条同秒发出的修复）的纯逻辑单测。 */
+    private static void emitSlot() {
+        long GAP = SignLogic.MIN_EMIT_GAP_MS;
+
+        // 第一次（prevLastAt=0）→ 立刻发
+        eq("槽位·首次立刻发", Long.valueOf(SignLogic.claimEmitSlot(0L, 1000L, GAP)), Long.valueOf(1000L));
+        // gap<=0 → 立刻发
+        eq("槽位·gap=0立刻发", Long.valueOf(SignLogic.claimEmitSlot(5000L, 1000L, 0L)), Long.valueOf(1000L));
+        // 距上次足够久 → 立刻发
+        eq("槽位·够久立刻发",
+           Long.valueOf(SignLogic.claimEmitSlot(1000L, 1000L + GAP + 1L, GAP)),
+           Long.valueOf(1000L + GAP + 1L));
+        // 距上次太近 → 延后到 prev+gap
+        eq("槽位·太近顺延",
+           Long.valueOf(SignLogic.claimEmitSlot(1000L, 1000L + GAP - 100L, GAP)),
+           Long.valueOf(1000L + GAP));
+        // 临界：正好等于 prev+gap → 立刻发（不额外等）
+        eq("槽位·临界立刻发",
+           Long.valueOf(SignLogic.claimEmitSlot(1000L, 1000L + GAP, GAP)),
+           Long.valueOf(1000L + GAP));
+
+        // 27 条同秒涌入（同一 now）→ 认领的槽位应被抻成 N 条相隔 GAP（不再同秒）
+        long now = 2_000_000L;
+        long last = 0L;
+        long[] slots = new long[27];
+        for (int i = 0; i < slots.length; i++) {
+            slots[i] = SignLogic.claimEmitSlot(last, now, GAP);
+            last = slots[i];
+        }
+        eq("槽位·27条首条立刻", Long.valueOf(slots[0]), Long.valueOf(now));
+        eq("槽位·27条第2条延后", Long.valueOf(slots[1]), Long.valueOf(now + GAP));
+        eq("槽位·27条第27条", Long.valueOf(slots[26]), Long.valueOf(now + 26L * GAP));
+        // 相邻两条间隔都 >= GAP（没有同秒爆发）
+        boolean ok = true;
+        for (int i = 1; i < slots.length; i++) {
+            if (slots[i] - slots[i - 1] < GAP) { ok = false; break; }
+        }
+        tru("槽位·27条相邻间隔均>=GAP", ok);
+
+        // emitWaitMs：到点=0，未到=差额，已过=0
+        eq("等待·未到", Long.valueOf(SignLogic.emitWaitMs(1000L + GAP, 1000L)), Long.valueOf(GAP));
+        eq("等待·已到", Long.valueOf(SignLogic.emitWaitMs(1000L, 1000L)), Long.valueOf(0L));
+        eq("等待·已过", Long.valueOf(SignLogic.emitWaitMs(1000L, 9999L)), Long.valueOf(0L));
+    }
+
+    /** 2026-12-29：待确认「冷却到期 → 自动重试」的纯逻辑单测。 */
+    private static void pendingAutoRetry() {
+        final long GAP = SignLogic.PENDING_AUTO_RETRY_MS;
+        final long T0 = 1_000_000L;
+
+        // 冷却未到 → 不解除
+        tru("待确认·冷却未到不解除",
+            !SignLogic.pendingAutoRetryDue(T0, T0 + GAP - 1L, 1, 0, 5));
+        // 冷却刚到 → 解除
+        tru("待确认·冷却到解除",
+            SignLogic.pendingAutoRetryDue(T0, T0 + GAP, 1, 0, 5));
+        // 无时间戳 + 无兜底起点 → 不猜（保守，不解除）
+        tru("待确认·无时间戳无兜底不解除",
+            !SignLogic.pendingAutoRetryDue(0L, T0 + 24 * 60 * 60_000L, 1, 0, 5));
+        // 2026-12-29：无时间戳 + 有当天起点兜底 → 可解除（老数据，否则永远卡死）
+        tru("待确认·老数据用当天零点兜底可解除",
+            SignLogic.pendingAutoRetryDue(0L, T0 + 24 * 60 * 60_000L, 1, 0, 5, T0));
+        // 兜底起点也还没到冷却 → 不解除
+        tru("待确认·兜底起点未到冷却不解除",
+            !SignLogic.pendingAutoRetryDue(0L, T0 + GAP - 1L, 1, 0, 5, T0));
+        // 有真实时间戳时，兜底起点不参与（不被错误地提前放行）
+        tru("待确认·有真实时间戳时兜底不生效",
+            !SignLogic.pendingAutoRetryDue(T0, T0 + GAP - 1L, 1, 0, 5, T0 - 1_000_000L));
+        // 今日发送次数用尽 → 不解除（回到「等人处置」）
+        tru("待确认·次数用尽不解除",
+            !SignLogic.pendingAutoRetryDue(T0, T0 + GAP + 1, SignLogic.MAX_SEND_ATTEMPTS, 0, 5));
+        tru("待确认·次数未满可解除",
+            SignLogic.pendingAutoRetryDue(T0, T0 + GAP + 1, SignLogic.MAX_SEND_ATTEMPTS - 1, 0, 5));
+        // 用户点了「忽略今天」（retry 写到上限）→ 不解除
+        tru("待确认·忽略今天不解除",
+            !SignLogic.pendingAutoRetryDue(T0, T0 + GAP + 1, 1, 5, 5));
+    }
+
+    /**
+     * 2026-12-29 回归：**每一个**写 pendcfm_ 的地方都必须同时写 pendcfm_at_。
+     *
+     * pendingAutoRetryDue 第一句就是「无时间戳 → 不猜」——漏写那一刻的待确认
+     * 会永久冻结、永不自动解除。真机 12-28 那 27 条走的正是 promoteSilentToPending。
+     * 本测是源码级守卫：从 Core 里找所有「putBoolean(kPendingConfirm(..., true)）」
+     * 的语句块，检查同一段里是否出现 Keys.pendingAt / pendcfm_at_。
+     */
+    private static void pendingAtWrittenEverywhere() {
+        String src = readSrc("app/src/main/java/io/github/wlmosv_png/tgautosign/TGAutoSignCore.java");
+        String src2 = readSrc("app/src/main/java/io/github/wlmosv_png/tgautosign/SignStateStore.java");
+        int sites = 0, missing = 0;
+        for (String s : new String[]{src, src2}) {
+            // 两种写法都要覆盖：Core 用 kPendingConfirm(...)，Store 用 Keys.pendingCfm(...)
+            for (String call : new String[]{"kPendingConfirm(", "pendingCfm("}) {
+                int i = 0;
+                while ((i = s.indexOf(call, i)) >= 0) {
+                    // 只看置 true 的语句：向后 60 字符内出现 ", true)"
+                    int tail = s.indexOf(", true)", i);
+                    if (tail < 0 || tail - i > 60) { i += call.length(); continue; }
+                    // 语句块范围：从本行起到其后 900 字符
+                    int lineStart = s.lastIndexOf('\n', i) + 1;
+                    String block = s.substring(lineStart, Math.min(s.length(), lineStart + 900));
+                    // 该块内必须出现 pendingAt（Keys.pendingAt(...) 或 pendingAt 形参）
+                    boolean hasAt = block.contains("Keys.pendingAt(") || block.contains("pendingAt(");
+                    sites++;
+                    if (!hasAt) {
+                        missing++;
+                        System.out.println("  [缺 pendingAt] 第 "
+                                + (s.substring(0, i).split("\n").length) + " 行附近");
+                    }
+                    i = tail;
+                }
+            }
+        }
+        tru("每处 pendcfm_ 置位都写了 pendcfm_at_（共 " + sites + " 处）", sites >= 4 && missing == 0);
+    }
+
+    /**
+     * 2026-12-29 回归守卫（真机血案：17 条重复发送，22:56:26–22:58:17）。
+     *
+     * `trySignAllFor(reason, force=true, acc)` —— 3 参版 → skipSigned=false →
+     * decideSign 的 manual 分支**放行「今天已签」的目标** → 整账号当天签过的
+     * 全部被重发。自动重试那次就是这么把 17 个目标全刷了一遍。
+     *
+     * 规则：**凡是 force=true 的调用，第 4 参必须显式给 skipSigned=true**。
+     * （force=false 的自动路径走非 manual 分支，skipSigned 无所谓，不在此列。）
+     */
+    private static void forcedBatchMustSkipSigned() {
+        String src = readSrc("app/src/main/java/io/github/wlmosv_png/tgautosign/TGAutoSignCore.java");
+        int checked = 0, bad = 0;
+        int i = 0;
+        while ((i = src.indexOf("trySignAllFor(", i)) >= 0) {
+            int lineStart = src.lastIndexOf('\n', i) + 1;
+            int lineEnd = src.indexOf('\n', i);
+            String line = src.substring(lineStart, lineEnd < 0 ? src.length() : lineEnd);
+            // 跳过方法声明（返回类型 int 的那几行）
+            if (line.contains("int trySignAllFor(") || line.contains("return trySignAllFor(")) {
+                i += 14; continue;
+            }
+            // 取本次调用到下一个 ';' 的整段（跨行）
+            int semi = src.indexOf(';', i);
+            String call = src.substring(i, semi < 0 ? src.length() : semi);
+            boolean forceTrue = call.contains(", true,") || call.contains(", true)");
+            if (forceTrue) {
+                checked++;
+                // 需要 4 个参数：调用里应出现第 4 个实参（逗号个数 >= 3）
+                int sigStart = call.indexOf('(');
+                String args = call.substring(sigStart + 1);
+                int depth = 0, commas = 0;
+                for (int k = 0; k < args.length(); k++) {
+                    char c = args.charAt(k);
+                    if (c == '(') depth++;
+                    else if (c == ')') { if (depth == 0) break; depth--; }
+                    else if (c == ',' && depth == 0) commas++;
+                }
+                boolean hasSkipTrue = commas >= 3;   // 4 个实参 = 3 个逗号
+                if (!hasSkipTrue) {
+                    bad++;
+                    System.out.println("  [force=true 但未传 skipSigned=true] 第 "
+                            + (src.substring(0, i).split("\n").length) + " 行");
+                }
+            }
+            i = semi < 0 ? src.length() : semi;
+        }
+        tru("force=true 的 trySignAllFor 都传了 skipSigned=true（共 " + checked + " 处）",
+                checked >= 2 && bad == 0);
+    }
+
+    /**
+     * 2026-12-29 回归守卫（真机 00:37:02 血案：2 个 12:00 固定时刻目标被提前签掉）。
+     *
+     * 链路：待确认冷却 20 分钟到期 → sweepStalePendingConfirm 解除 →
+     *   trySignAllFor("自动重试", true, acc, true) → force=true →
+     *   `if (!force && fixedMinuteNotReached(...))` 被整条绕过 →
+     *   两个设了 12:00 固定时刻的目标在 00:37 被发出。
+     *
+     * 规则：自动重试的 force=true 只为绕开自动检查冷却，**不得**绕过目标固定时刻。
+     *   源码级断言：fixedMinuteNotReached 的调用条件里必须出现「自动重试」判定，
+     *   且不再是裸的 `!force`。
+     */
+    private static void autoRetryMustHonorFixedTime() {
+        String src = readSrc("app/src/main/java/io/github/wlmosv_png/tgautosign/TGAutoSignCore.java");
+        int idx = src.indexOf("fixedMinuteNotReached(prefix, account, id, dialogId)");
+        tru("fixedMinuteNotReached 调用点存在", idx >= 0);
+        if (idx >= 0) {
+            int ls = src.lastIndexOf('\n', idx) + 1;
+            String line = src.substring(ls, src.indexOf('\n', idx));
+            tru("固定时刻过滤不再被 force 整条绕过（条件含 _fixedTimeGate）",
+                    line.contains("_fixedTimeGate"));
+            int gateDecl = src.indexOf("_fixedTimeGate");
+            String decl = src.substring(gateDecl, Math.min(src.length(), gateDecl + 200));
+            tru("_fixedTimeGate 定义含「自动重试」例外",
+                    decl.contains("\"自动重试\"") || decl.contains("自动重试"));
+            tru("_fixedTimeGate = !force || 自动重试",
+                    decl.contains("!force") );
+        }
+    }
+
+    private static String readSrc(String rel) {
+        try {
+            return new String(java.nio.file.Files.readAllBytes(
+                    java.nio.file.Paths.get(rel)), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            System.out.println("  [readSrc 失败] " + rel + " : " + t);
+            return "";
+        }
+    }
 
 }

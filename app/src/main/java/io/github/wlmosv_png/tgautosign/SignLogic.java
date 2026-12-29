@@ -268,6 +268,26 @@ public final class SignLogic {
          * &lt;0 = 没有任何已设固定时刻的未签目标 → 退化为旧行为（窗口内即签）。
          */
         public int     earliestPlanMin = -1;
+
+        /**
+         * 账号内是否还有「**没设**固定时刻」的未签目标（2026-12-29）。
+         *
+         * 事故（真机 12-29 00:00:14 日志实测）：
+         *   定时关 + 窗口 06:35-19:37 + 未签目标里 2 个设了 12:00 固定时刻、
+         *   其余 35 个没设。0 点「网络恢复」触发 →
+         *   decideTrigger 的 earliestPlanMin 门槛（账号级）判 T_QUEUE
+         *   「排队至 12:00（本次不发送）」—— 整批 35 个被两个固定时刻目标压住。
+         *   直到 00:05 的「启动」被 startupTrigger&&catchupOnOpen 短路才签上。
+         *
+         *   同一份语义 2026-11-12 已经在 trySignAllFor 的统一闸改成了**目标级**
+         *   （hasUnsignedTargetWithoutFixedMin），但 decideTrigger 里这条
+         *   账号级门槛没跟上 —— 两处判据不一致，bug 从窗口外触发这条路径漏回来。
+         *
+         * 语义：true = 还有没设固定时刻的目标 → earliestPlanMin 不得压整批
+         *       （未到点的那几个由 fixedMinuteNotReached 逐目标过滤）。
+         * 默认 false = 旧行为（要求全部未签目标都有固定时刻才压整批）。
+         */
+        public boolean hasFreeUnsignedTarget = false;
     }
 
     /**
@@ -296,8 +316,13 @@ public final class SignLogic {
         // 不看窗口、不看目标固定时刻。只保留自动检查冷却防抖（切后台秒回不重复发）。
         // 定时派用户不受影响：不开「打开就签到」时，走下面的时刻表/窗口逻辑。
         if (c.startupTrigger && c.catchupOnOpen) {
-            if (c.autoCooldownMs > 0L && c.sinceLastAutoCheckMs >= 0L
-                    && c.sinceLastAutoCheckMs < c.autoCooldownMs) return T_SKIP;
+            // 2026-12-29（用户 A 方案）：**「用户主动打开 TG」不再被冷却拦**。
+            //   冷却本意是「切后台秒回不重复触发」的防抖，但它连「用户亲手打开」
+            //   一起挡了 —— 真机 12-28 19:44/19:46/19:49/19:51 连开四次 TG 全部
+            //   「按策略跳过（无事可做/冷却中）」，到 19:56 才签上。
+            //   用户诉求：「没设定时 = 打开就签到，不存在窗口内外」。
+            //   所以这里直接放行；防重复交给下游的 enqueueTry 90 秒合并 +
+            //   decideSign 的「今天已签 / 在途」闸（真重签不会发生）。
             return T_RUN_NOW;
         }
 
@@ -310,7 +335,7 @@ public final class SignLogic {
         // v2：门槛只看 earliestPlanMin（由宿主按「固定时刻目标」填充，
         //   **与账号级定时开关无关**）。无固定时刻目标时宿主填 -1 → 零影响。
         // 语义：设了 08:00 的目标，在 08:00 之前绝不该被签 —— 无论全局定时开没开。
-        if (c.earliestPlanMin >= 0 && c.nowMin < c.earliestPlanMin) {
+        if (c.earliestPlanMin >= 0 && c.nowMin < c.earliestPlanMin && !c.hasFreeUnsignedTarget) {
             if (c.autoCooldownMs > 0L && c.sinceLastAutoCheckMs >= 0L
                     && c.sinceLastAutoCheckMs < c.autoCooldownMs) return T_SKIP;
             return T_QUEUE;
@@ -344,7 +369,8 @@ public final class SignLogic {
      */
     public static int nextAllowedMin(TriggerCtx c) {
         if (c == null) return -1;
-        if (c.earliestPlanMin >= 0 && c.nowMin < c.earliestPlanMin) return c.earliestPlanMin;
+        if (c.earliestPlanMin >= 0 && c.nowMin < c.earliestPlanMin && !c.hasFreeUnsignedTarget)
+            return c.earliestPlanMin;
         int[] any = c.windowAny;
         if (any == null) return -1;
         return any[0];     // 定时开 + 窗口前 / 截止后 → 等下一个窗口开始
@@ -539,6 +565,19 @@ public final class SignLogic {
     public static final int V_EXHAUSTED = 3;
 
     // ════════════════════════════════════════════════════════════════
+    //  回复关联方式编码（2026-12-13 触发语境修复）
+    //  与 TGAutoSignCore.ReplyMatch.method 对应；判定引擎只消费其编码，
+    //  不重复实现消息关联。仅用于「补足签到语境」，绝不代替成功证据。
+    // ════════════════════════════════════════════════════════════════
+    public static final int BIND_NONE            = 0;  // 无关联 / 关联失败
+    public static final int BIND_REPLY_TO        = 1;  // 消息级精确关联（引用回复对上发出 msgId）
+    public static final int BIND_BOT_DID         = 2;  // 发送者是目标 bot（需配合在途确认任务归属）
+    public static final int BIND_PEER_TTL        = 3;  // 会话+时间窗+唯一性（不直接放行）
+    public static final int BIND_PEER_TTL_NEWEST = 4;  // 多候选取最新鲜（不直接放行）
+    public static final int BIND_FALLBACK        = 5;  // 仅私聊兜底（不放行）
+    public static final int BIND_AMBIGUOUS       = 6;  // 多候选无法唯一关联（不放行）
+
+    // ════════════════════════════════════════════════════════════════
     //  声明式判定阶段表（M2，2026-11-01）
     //
     //  目的：把「判定优先级」从两条链里**分散的代码书写顺序**，
@@ -619,6 +658,12 @@ public final class SignLogic {
         public String[] failWords;
         /** 判定某词是否为「用户显式添加」（用于失败侧豁免）。null = 无用户词。 */
         public String[] userFailWords;
+        /** 回复关联方式（BIND_*，0=NONE）。仅补足签到语境，不代替成功证据。 */
+        public int bindMethod = 0;
+        /** 当前任务是否在途（发出未结论且未超 TTL）。BOT_DID 放行的归属校验依据。 */
+        public boolean taskInFlight = false;
+        /** 关联证据等级（GRADE_*）。语境放行要求 >= GRADE_CORR，防止未关联就补语境。 */
+        public int evidenceGrade = 0;
     }
 
     /**
@@ -732,6 +777,22 @@ public final class SignLogic {
             "本次", "当前", "正在", "今日", "今天", "本日"
     };
 
+    /**
+     * 历史统计名词：与「累计」搭配时，认定该分句是**历史统计**而非本次结论。
+     *
+     * 2026-12-13 真机漏判（审计 C1）：回复
+     * 「✅✅ 签到成功 ✅✅ 🎁 获得奖励: 5 金币 💰 当前金币: 105.00 📅 累计注册天数: 22 天」
+     * 的前半句是明确的签到成功，却因尾部「累计注册天数」里的裸词「累计」
+     * 在 S4 被判 NCOBJ_UNKNOWN → 保守短路，成功侧 S7 根本没机会执行，
+     * 目标被丢进「待确认」。这里把「累计 + 统计名词/数字」识别为 NCOBJ_HISTORY，
+     * 走 S4 的**放行**分支（落空继续 DUP/SUCCESS），成功分句仍须自己命中才算成功 ——
+     * 本项只解除误拦截，**不新增任何成功判定**。
+     */
+    private static final String[] HISTORY_STAT_WORDS = {
+            "天数", "次数", "积分", "金币", "点数", "余额", "记录", "统计",
+            "连续", "签到", "笔数", "条数", "总", "已签"
+    };
+
     /** 非结论对象类别（用于可追溯的证据归属）。 */
     private static final int NCOBJ_SIGN_CURRENT = 0;   // 当前签到冷却/未完成 → 构成 NON_CONCLUSION
     private static final int NCOBJ_SIGN_FUTURE  = 1;   // 下一次签到提醒 → 本次不构成
@@ -786,6 +847,14 @@ public final class SignLogic {
                 return NCOBJ_OTHER;                    // 只有其他业务对象，无签到动作
             }
 
+            // ── 历史统计：「累计」+ 统计名词/数字（「累计注册天数: 22 天」）──
+            // 这类分句里没有签到动作词，按下面原有逻辑会落到 NCOBJ_UNKNOWN 被保守拦截；
+            // 但它是**历史统计**，不是本次冷却/未完成，应当放行让成功侧有机会命中。
+            // （只解除误拦截：成功仍须 S7 自己命中词表，不会凭空判成功。）
+            if (cflat.contains("累计") && isHistoryStatClause(cflat)) {
+                return NCOBJ_HISTORY;
+            }
+
             if (!hasSign) {
                 // 分句里既无签到动作、也无其他业务词 → 对象省略/指代 → 保守
                 return NCOBJ_UNKNOWN;
@@ -816,6 +885,21 @@ public final class SignLogic {
         }
     }
 
+    /**
+     * 「累计」分句是否属于历史统计形态：含统计名词，或带数字。
+     *
+     * <p>只在 {@link #nonConclusionObject} 里配合「累计」使用，用于把这类分句
+     * 从 NCOBJ_UNKNOWN（保守拦截）改判为 NCOBJ_HISTORY（放行）。
+     * 判据刻意收窄：必须同时出现「累计」，避免把普通统计句误当历史统计。
+     */
+    private static boolean isHistoryStatClause(String cflat) {
+        if (cflat == null || cflat.length() == 0) return false;
+        for (String w : HISTORY_STAT_WORDS) {
+            if (w != null && w.length() > 0 && cflat.contains(w)) return true;
+        }
+        return cflat.matches(".*[0-9０-９].*");
+    }
+
     public static StageResult decideByStage(StageInput in) {
         if (in == null || in.reply == null || in.reply.length() == 0) {
             return new StageResult(V_UNKNOWN, STAGE_NONE, "", in == null || in.reply == null ? "" : in.reply);
@@ -824,6 +908,10 @@ public final class SignLogic {
         String[] fail = hasWords(in.failWords) ? in.failWords : FAIL_WORDS_DEFAULT;
         String[] dup  = hasWords(in.dupWords)  ? in.dupWords  : DUP_WORDS_DEFAULT;
         String[] ok   = hasWords(in.okWords)   ? in.okWords   : OK_WORDS_DEFAULT;
+
+        // 触发语境是否由可靠关联补足（2026-12-13）。只影响成功侧的「签到语境」门槛，
+        // 不代替成功证据，不改变失败/否定/公告/教程等任何守卫的优先级。
+        boolean ctxReleased = contextReleased(in.bindMethod, in.taskInFlight, in.evidenceGrade);
 
         // ── S0 FAIL_HARD：明确失败（含业务动词，不可被语境翻案）──
         String m = matched(lower, fail);
@@ -974,14 +1062,27 @@ public final class SignLogic {
                 // 事故：M2 阶段表漏了 isBuiltinOkWord 前缀，导致用户自定义的、
                 // 不含「签到」字样的成功词（如「灵石已入库」「星砂已归位」）被
                 // okWordNeedsContext 误拦 —— 生产 scoped 判 SIGNED、阶段表判 UNKNOWN。
-                && !(isBuiltinOkWord(m) && okWordNeedsContext(m) && (!hasSignContext(lower) || hasTrailingNegation(lower)))
-                && !(isGenericOkWord(m) && !hasSuccessShape(lower))) {
+                && !(isBuiltinOkWord(m) && okWordNeedsContext(m) && (!hasSignContextEx(lower, ctxReleased) || hasTrailingNegation(lower)))
+                && !(isGenericOkWord(m) && !hasSuccessShape(lower, ctxReleased))) {
             return new StageResult(V_SIGNED, STAGE_SUCCESS, m, clauseOfHit(in.reply, m));
+        }
+
+        // ── S6b COMPLETION：动作完成类证据（仅触发语境补足时生效）──
+        // 「操作成功/已完成/已处理」等不含签到字样，但陈述动作已做完。只有关联补足了
+        // 签到语境（ctxReleased）时才作为成功证据；否则落 UNKNOWN，绝不靠模糊完成词
+        // 制造假成功。「收到/好的/已受理」不在 COMPLETION_RESULT，仍走 UNKNOWN→待确认。
+        // 失败/否定/公告/教程等守卫在前面阶段已裁决，此处不再放宽。
+        if (ctxReleased) {
+            String cw = matchedStrongest(lower, COMPLETION_RESULT);
+            if (cw != null && !negated(lower, cw) && !isLikelyAnnouncement(in.reply)
+                    && !hitInNonSuccessClause(in.reply, cw) && !looksLikeDocOrPanel(lower)) {
+                return new StageResult(V_SIGNED, STAGE_SUCCESS, cw, clauseOfHit(in.reply, cw));
+            }
         }
 
         // ── S7 COMBO：动作词 × 结果词同现（不是无条件兜底）──
         String cm = comboSuccess(lower);
-        if (cm != null && !negated(lower, cm.split("\\+")[0]) && hasSuccessShape(lower)
+        if (cm != null && !negated(lower, cm.split("\\+")[0]) && hasSuccessShape(lower, ctxReleased)
                 && !hitInNonResultClause(in.reply, cm.split("\\+")[0])) {
             return new StageResult(V_SIGNED, STAGE_COMBO, cm, clauseOfHit(in.reply, cm));
         }
@@ -3184,6 +3285,75 @@ public final class SignLogic {
     }
 
     // ────────────────────────────────────────────────────────────────
+    // 界面序号换算（纯逻辑，可单测）
+    //
+    // 背景（2026-12-01 用户日志事故）：
+    //   槽位表 [0,1]、selectedAccount 读出 21 → displayIndexOf 查不到 → 旧实现
+    //   `return slot + 1` 伪造出「账号22」。用户看到不存在的号，
+    //   同时登录的账号2 反而不显示；越界索引一路传到 accountPrefix() 拼出 acc21_ 空分区
+    //   → 「更新后目标全没了」。
+    //
+    // 修法：越界时**不许伪造序号**，由调用方决定显示「账号?」。
+    // ────────────────────────────────────────────────────────────────
+
+    /** resolveDisplayIndex：有槽位表但 raw 不在其中。 */
+    public static final int DISPLAY_OUT_OF_RANGE = -1;
+    /** resolveDisplayIndex：无槽位表可用（宿主反射全塌），只能按 raw 推断。 */
+    public static final int DISPLAY_NO_SLOT_TABLE = -2;
+
+    /**
+     * 真实槽位 → 界面序号（1-based）。
+     *
+     * @param slots 真实槽位表，升序；null 或空表示宿主反射不可用
+     * @param slot  真实索引（可能来自越界解析）
+     * @return &gt;0 = 界面序号；{@link #DISPLAY_OUT_OF_RANGE} = 有表但不在其中；
+     *         {@link #DISPLAY_NO_SLOT_TABLE} = 无表（按 slot+1 显示即可）
+     */
+    public static int resolveDisplayIndex(int[] slots, int slot) {
+        if (slots == null || slots.length == 0) return DISPLAY_NO_SLOT_TABLE;
+        for (int i = 0; i < slots.length; i++) {
+            if (slots[i] == slot) return i + 1;
+        }
+        return DISPLAY_OUT_OF_RANGE;
+    }
+
+    /**
+     * 越界槽位归一化：槽位表存在且 raw 不在其中时取**最后一个真实槽位**。
+     *
+     * <p>与 {@link #clampAccount} 的分工：
+     * clampAccount 只处理「没有槽位表」的旧路径（负数归 0、其余原值）；
+     * 本方法处理「有槽位表」的新路径 —— 表是权威，表外索引必然无效。
+     *
+     * @return 归一化后的真实槽位；slots 为空时原值返回（交给 clampAccount）
+     */
+    public static int resolveSlot(int[] slots, int raw) {
+        if (slots == null || slots.length == 0) return raw;
+        if (raw < 0) return slots[0];
+        for (int i = 0; i < slots.length; i++) {
+            if (slots[i] == raw) return raw;
+        }
+        return slots[slots.length - 1];
+    }
+
+    /**
+     * 账号数上限（宿主 MAX_ACCOUNT_COUNT 目前 4，fork 可能更大；16 是安全上界）。
+     * 槽位扫描、结构字段值域校验都不得越过这条线。
+     */
+    public static final int ACCOUNT_SCAN_MAX = 16;
+
+    /**
+     * 结构兜底选中的 static int 字段，其值是否可能是账号索引。
+     *
+     * <p>事故（2026-12-01）：13.2/13.3 的 UserConfig 上「public static int 且非 final」
+     * 不止一个，结构兜底挑中了别的字段，读出 21 → 显示「账号22」。
+     *
+     * <p>判据：必须落在 {@code [0, ACCOUNT_SCAN_MAX)}。偏离即拒绝该候选。
+     */
+    public static boolean plausibleAccountValue(int v) {
+        return v >= 0 && v < ACCOUNT_SCAN_MAX;
+    }
+
+    // ────────────────────────────────────────────────────────────────
     // 「已发出」状态的生命周期（纯逻辑，可单测）
     //
     // 背景（用户报的 bug，2026-09-27）：
@@ -3359,6 +3529,46 @@ public final class SignLogic {
     /** 距发出多久之后，"仍在等"要显示为"未确定"（只影响措辞，绝不用于判定未回复）。 */
     public static final long UNCONFIRMED_AFTER_MS = 90L * 1000L;
 
+    // ══════════════════════════════════════════════════════════════════
+    //  发送节奏闸（2026-12-29 修「App 被 Doze 冻结后一次性 27 条同秒发出」）
+    //
+    //  真机事故（12-28 10:01:09）：`trySignAllFor` 里 3~10 秒的 postDelayed 间隔
+    //  只对「派发时刻」有效。App 在后台被 Doze 冻结 13 分钟，回前台时 27 个
+    //  已到期的 runnable 在同一秒全部执行 → Telegram 服务端限流 →
+    //  24 个 bot 的回复没能回来 → 10:30 sweep 判「bot 未回复」→ 一片待处理。
+    //
+    //  修法：不再依赖 postDelayed 的"派发时刻"，改为**认领发送槽位** ——
+    //  sendSign 真正发出前，从全局 `lastEmitAt` 里认领一个不早于
+    //  `prev + gap` 的时刻（认领即生效，后来的人排在它后面）。
+    //  到点前就延后（postDelayed）重排 —— 跨 Doze 也有效。
+    //
+    //  纯逻辑抽到这里以便单测：claimEmitSlot(prev, now, gap) → 本次应发的时刻。
+    // ══════════════════════════════════════════════════════════════════
+
+    /** 相邻两次「真实发出」的最小间隔。 */
+    public static final long MIN_EMIT_GAP_MS = 1500L;
+
+    /**
+     * 认领一个发送槽位。
+     *
+     * @param prevLastAt 上次认领/发出的时刻（毫秒；0 = 从未）
+     * @param now        现在（毫秒）
+     * @param gap        最小间隔（毫秒）
+     * @return 本次应发的时刻。等于 now 或更早 → 立刻发；晚于 now → 需延后到该时刻。
+     */
+    public static long claimEmitSlot(long prevLastAt, long now, long gap) {
+        if (gap <= 0L) return now;
+        if (prevLastAt <= 0L) return now;              // 第一次：立刻发
+        long floor = prevLastAt + gap;
+        return floor > now ? floor : now;
+    }
+
+    /** 该槽位还需等多久（0 = 立刻可发）。 */
+    public static long emitWaitMs(long slotAt, long now) {
+        long w = slotAt - now;
+        return w > 0L ? w : 0L;
+    }
+
     /**
      * 待处理归因。判据顺序 = **证据 → 明确归类 → 时间**。
      *
@@ -3478,6 +3688,64 @@ public final class SignLogic {
         if (today != null && today.equals(lastSignedDay)) return false;
         if (markedDay == null || markedDay.length() == 0) return false;
         return markedDay.equals(today);
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    //  待确认「冷却到期 → 自动重试」（2026-12-29 修「没有自动重试、天天要手点」）
+    // ══════════════════════════════════════════════════════════════════
+    //  用户原话：「模块没有自动重试也不智能」「每天都要点很多次重试」。
+    //  现状（真机 12-28 实证）：10:01 发 27 条 → 10:30 sweep 判「bot 未回复」→
+    //    pendcfm_ 置位 → isPendingConfirm 为真 → 心跳(accountHasUnsigned)
+    //    把它跳过、decideSign 也拦住 → **永久冻结，只能人手点重试**
+    //    （16:53 用户点重试才拿到「请勿重复签到」）。
+    //  即：MAX_SEND_ATTEMPTS=3 那 3 次机会在第一次没回复后就没了 —— 因为
+    //    promoteSilentToPending 只发了 1 次就转待确认（时间闸 10 分钟）。
+    //
+    //  修法：待确认不是「一辈子」，而是「冷却」——
+    //    待确认满 PENDING_AUTO_RETRY_MS 且今日发送次数还不到 MAX_SEND_ATTEMPTS
+    //    → 自动解除待确认（清 pendcfm_ 等），心跳下一轮自然重发。
+    //    次数用尽（或用户点了「忽略今天」写 RETRY_LIMIT）→ 不再自动重试（保持旧语义）。
+
+    /** 待确认后多久允许自动重试一次。 */
+    public static final long PENDING_AUTO_RETRY_MS = 20L * 60 * 1000;
+
+    /**
+     * 待确认是否「冷却到期、可以自动解除并重试」。
+     *
+     * @param pendingAtMs 待确认置位时刻（毫秒；0 = 老数据没记，走 fallback 判据）
+     * @param nowMs       当前时刻
+     * @param attempts    今日已发送次数（send_n_）
+     * @param retryToday  今日重试计数（用户点「忽略今天」会写 RETRY_LIMIT）
+     * @param retryLimit  今日重试上限
+     * @return true = 可以自动解除待确认 → 让它有机会再发一次
+     *
+     * <p>**2026-12-29 补的老数据出口**：pendcfm_at_ 是本次新加的键，
+     *   之前被标成待确认的目标**没有**它。原来这里「0 → 不猜 → false」
+     *   会让这些目标永远解不开（真机 9056177964 在 12-28 21:16 就被标、
+     *   至今卡在那里）。所以：pendingAtMs 缺失时，退回用 `pendDayId` 推断 ——
+     *   若「今天标的」这一条为真，且今天已经过了冷却期（用当天零点作保守
+     *   起点也必然已到点），则允许解除。这不是「猜」：日期标记是当时亲手写的。
+     */
+    public static boolean pendingAutoRetryDue(long pendingAtMs, long nowMs, int attempts,
+                                               int retryToday, int retryLimit) {
+        return pendingAutoRetryDue(pendingAtMs, nowMs, attempts, retryToday, retryLimit, 0L);
+    }
+
+    /** 带老数据兜底起点（todayStartMs）的重载。 */
+    public static boolean pendingAutoRetryDue(long pendingAtMs, long nowMs, int attempts,
+                                               int retryToday, int retryLimit, long todayStartMs) {
+        if (retryToday >= retryLimit) return false;            // 用户已放弃 / 次数用尽
+        if (attempts >= MAX_SEND_ATTEMPTS) return false;      // 今日发送次数硬闸
+        long since;
+        if (pendingAtMs > 0L) {
+            since = pendingAtMs;
+        } else if (todayStartMs > 0L) {
+            since = todayStartMs;      // 老数据：用当天零点作保守起点（必已过冷却）
+        } else {
+            return false;              // 两个都没有 → 不猜
+        }
+        if (nowMs - since < PENDING_AUTO_RETRY_MS) return false;
+        return true;
     }
 
     /**
@@ -4112,6 +4380,26 @@ public final class SignLogic {
             "查询类型", "可用积分", "积分获取方式", "个人信息", "我的资料",
     };
 
+    /**
+     * 功能说明 / 帮助语域特征词：命中即视为「这是在介绍功能与规则」，
+     * **不构成签到结论**。
+     *
+     * 2026-12-13 审计 P01（真机假成功）：bot 8286060286 回复
+     *
+     *   💡 每日签到 /qd 每天签到领盒能，连续签到奖励翻倍
+     *   高军衔签到能拿更多盒能 配合每日免费查询次数，省着用查不完 …
+     *
+     * 前半句是功能说明，却因尾部含业务数字而通过了 hasSuccessShape，
+     * 命中泛词「签到奖励」→ 判为签到成功、计入已签。
+     *
+     * 选词刻意保守：只收**指令式 / 规则式**措辞（「签到领 X」「签到能拿 X」
+     * 「查询次数」「领取规则」…），不收「每日签到」「翻倍」「免费」这类可能
+     * 同时出现在真结果里的词 —— 否则会把「✅ 每日签到成功」这类真结果一起吞掉。
+     */
+    private static final String[] HELP_DESC_WORDS = {
+            "签到领", "签到能拿", "查询次数", "领取规则", "积分规则", "签到规则",
+    };
+
     /** 完成态：表示“这件事已经发生过了”。 */
     private static final String[] DONE_STATE = {
             "已领取", "已签到", "已打卡", "已参与", "今日已", "已经领", "已配给",
@@ -4159,12 +4447,28 @@ public final class SignLogic {
      *
      * 反例（必须判 false）：账户面板、帮助菜单、欢迎语、广告面板、查询说明。
      */
+    /** 文档/教程/帮助/面板类文本：不构成签到结果（成功侧统一守卫，S6/S6b 共用）。 */
+    static boolean looksLikeDocOrPanel(String lower) {
+        if (lower == null) return false;
+        if (looksLikeTutorialOrHelp(lower)) return true;
+        for (String w : HELP_DESC_WORDS) if (lower.contains(w)) return true;
+        for (String p : PANEL_HINT) if (lower.contains(p)) return true;
+        return false;
+    }
+
     static boolean hasSuccessShape(String lower) {
+        return hasSuccessShape(lower, false);
+    }
+
+    /**
+     * @param ctxReleased 触发语境是否已由可靠关联补足。为 true 时不再要求回复文本
+     *        含签到词；其余守卫（教程/帮助/面板/公告/业务数字）原样保留。
+     *        仅由 decideByStage 的成功侧传入；公告过滤路径仍用无参版本（不放宽）。
+     */
+    static boolean hasSuccessShape(String lower, boolean ctxReleased) {
         if (lower == null || lower.length() == 0) return false;
-        if (!hasSignContextEx(lower)) return false;
-        if (looksLikeTutorialOrHelp(lower)) return false;
-        // 面板/账户类：展示信息，不是签到结论（否则"当前积分：49 分"会因 积分+数字 被放行）
-        for (String p : PANEL_HINT) if (lower.contains(p)) return false;
+        if (!hasSignContextEx(lower, ctxReleased)) return false;
+        if (looksLikeDocOrPanel(lower)) return false;   // 教程/帮助/面板：不构成签到结果
         for (String w : STRONG_RESULT) if (lower.contains(w)) return true;
         for (String w : DONE_STATE) if (lower.contains(w)) return true;
         return hasBusinessNumber(lower);
@@ -4172,11 +4476,51 @@ public final class SignLogic {
 
     /** 签到语境（比 hasSignContext 多认“配给 / qd”这类账号私有说法）。 */
     static boolean hasSignContextEx(String lower) {
+        return hasSignContextEx(lower, false);
+    }
+
+    /**
+     * @param ctxReleased true = 触发语境由可靠关联补足，直接成立，不再要求回复文本含签到词。
+     *        这是「触发侧建立语境、回复侧提供证据」分离的核心：语境不靠回复文本里的关键词。
+     */
+    static boolean hasSignContextEx(String lower, boolean ctxReleased) {
+        if (ctxReleased) return true;
         if (hasSignContext(lower)) return true;
         String[] EXTRA = {"配给", "qd", "盒能", "积分"};
         for (String c : EXTRA) if (lower.contains(c)) return true;
         return false;
     }
+
+    /**
+     * 触发语境是否可由关联补足（2026-12-13）。只摘掉「回复文本必须含签到词」这一层，
+     * 不代替成功证据，也不放宽任何安全守卫。
+     *
+     * 裁定（用户确认）：
+     *   · REPLY_TO            消息级精确关联 → 允许；
+     *   · BOT_DID + 在途      发送者是目标 bot 且当前任务确实在等 → 允许；
+     *   · PEER_TTL / NEWEST   会话+时间窗启发式 → 不放行（群聊可能串到别的 bot/人）；
+     *   · FALLBACK/AMBIGUOUS/NONE → 保守，不放行。
+     * 另要求证据等级 >= GRADE_CORR：未成功关联的回复不补语境。
+     */
+    static boolean contextReleased(int bindMethod, boolean taskInFlight, int evidenceGrade) {
+        if (evidenceGrade < GRADE_CORR) return false;
+        if (bindMethod == BIND_REPLY_TO) return true;
+        if (bindMethod == BIND_BOT_DID && taskInFlight) return true;
+        return false;
+    }
+
+    /**
+     * 「动作完成」类证据（2026-12-13）。陈述「这次操作已做完」，但不含签到字样。
+     * **仅在触发语境由关联补足（contextReleased）时**作为成功证据 —— 它们证明的是
+     * 「动作完成」，补语境后才等价于「签到完成」。无可靠关联时不生效（落 UNKNOWN），
+     * 绝不靠模糊完成词制造假成功。
+     *
+     * 刻意不收「收到/好的/已受理/正在处理」这类受理语 —— 那是 PENDING，不是完成。
+     */
+    private static final String[] COMPLETION_RESULT = {
+            "操作成功", "操作完成", "操作完毕", "执行成功", "办理成功", "办理完成", "办理完毕",
+            "已完成", "已处理", "处理完成", "办妥", "办妥了"
+    };
 
     /** 文本里是否有“业务数字”证据（积分/盒能/奖励/服役/天数/次数/加号）。 */
     static boolean hasBusinessNumber(String lower) {

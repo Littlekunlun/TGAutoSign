@@ -48,6 +48,7 @@ public final class TriggerPolicyTest {
         // ── B 组：目标 API decideTrigger 四态（修复前应全红）──
         // ── C 组：时刻表门槛 + 目标维度补签起点（2026-11-01 事故驱动）──
         planGateC20261101();
+        freeTargetsNotBlocked20261229();
         missBackTargetStart20261101();
         realLogFixtures20261101();
         signedFlipProtection20261101();
@@ -320,15 +321,29 @@ public final class TriggerPolicyTest {
         setF(c, "windowAny", W_0635_1937);
         tg("心跳·开了打开就签(非启动) → QUEUE", c, "T_QUEUE");
 
-        // 即时模式也受冷却防抖约束（切后台秒回不退化成重复发）
+        // 2026-12-29（用户 A 方案）：**「用户主动打开 TG」不再被冷却拦**。
+        //   真机 12-28 19:44/19:46/19:49/19:51 连开四次全被冷却挡掉（「按策略跳过
+        //   （无事可做/冷却中）」），到 19:56 才签上。用户：「没设定时 = 打开就签，
+        //   不存在窗口内外」。防重复交给下游 enqueueTry 的 90 秒合并 + decideSign
+        //   的「今天已签 / 在途」闸，不靠这里的冷却。
         c = ctx("启动补签·即时+冷却中");
-        setF(c, "timerEnabled", Boolean.TRUE);
+        setF(c, "timerEnabled", Boolean.FALSE);
         setF(c, "catchupOnOpen", Boolean.TRUE);
         setF(c, "startupTrigger", Boolean.TRUE);
         setF(c, "nowMin", Integer.valueOf(300));
         setF(c, "windowAny", W_0635_1937);
         setF(c, "sinceLastAutoCheckMs", Long.valueOf(30L * 1000));  // 刚查过
-        tg("启动补签·即时+冷却中 → SKIP", c, "T_SKIP");
+        tg("启动补签·即时+冷却中 → RUN_NOW（打开就签不受冷却挡）", c, "T_RUN_NOW");
+
+        // 反例：非「打开 TG」触发的即时模式仍受冷却防抖约束（心跳/网络恢复不放大招）
+        c = ctx("非打开触发·冷却中");
+        setF(c, "timerEnabled", Boolean.FALSE);
+        setF(c, "catchupOnOpen", Boolean.TRUE);
+        setF(c, "startupTrigger", Boolean.FALSE);
+        setF(c, "nowMin", Integer.valueOf(300));
+        setF(c, "windowAny", W_0635_1937);
+        setF(c, "sinceLastAutoCheckMs", Long.valueOf(30L * 1000));
+        tg("非打开触发·冷却中 → SKIP", c, "T_SKIP");
 
         // 已有在途 / 待确认（pendingToday=false）时，打开 TG 不得重复发
         c = ctx("启动补签·已有在途");
@@ -494,6 +509,93 @@ public final class TriggerPolicyTest {
         setF(c6, "nowMin", Integer.valueOf(5));
         setF(c6, "sinceLastAutoCheckMs", Long.valueOf(1000L));   // 1 秒前刚查过
         tg("C6·未到点且冷却内 → T_SKIP（不刷排队记录）", c6, "T_SKIP");
+    }
+
+    // ═══════════ C 组：有「没设固定时刻」的目标时，不得被固定时刻压整批（2026-12-29） ═══════════
+    //
+    // 事故（真机 12-29 00:00:14 日志实测）：
+    //   定时关 + 窗口 06:35-19:37 + 两个目标设了 12:00 固定时刻、其余 35 个没设。
+    //   0 点「网络恢复」→ decideTrigger 返回 T_QUEUE「排队至 12:00（本次不发送）」
+    //   —— 账号级 earliestPlanMin 门槛把整批压住，直到 00:05「启动」靠
+    //   startupTrigger&&catchupOnOpen 短路才签上。
+    //   11-12 的 trySignAllFor 统一闸已改成目标级，decideTrigger 这条没跟上。
+    // 语义：hasFreeUnsignedTarget=true（还有没设固定时刻的目标）→ 不得整批排队；
+    //   未到点的那几个由 fixedMinuteNotReached 逐目标过滤。
+    private static void freeTargetsNotBlocked20261229() {
+        // ① 定时关 + 12:00 固定时刻目标 + 还有没设时刻的目标 + 现在 00:14 → RUN_NOW（不再被压）
+        Object c1 = ctx("free1");
+        setF(c1, "timerEnabled", Boolean.FALSE);
+        setF(c1, "windowAny", W_0635_1937);
+        setF(c1, "missBackOn", Boolean.TRUE);
+        setF(c1, "missDeadlineMin", Integer.valueOf(1260));
+        setF(c1, "earliestPlanMin", Integer.valueOf(720));
+        setF(c1, "nowMin", Integer.valueOf(14));
+        setF(c1, "hasFreeUnsignedTarget", Boolean.TRUE);
+        tg("C8·有未设固定时刻目标 → 固定时刻不得压整批（定时关→RUN_NOW）", c1, "T_RUN_NOW");
+
+        // ② 全都有固定时刻（hasFree=false）→ 旧语义不变：仍排队到 12:00
+        Object c2 = ctx("free2");
+        setF(c2, "timerEnabled", Boolean.FALSE);
+        setF(c2, "windowAny", W_0635_1937);
+        setF(c2, "missBackOn", Boolean.TRUE);
+        setF(c2, "missDeadlineMin", Integer.valueOf(1260));
+        setF(c2, "earliestPlanMin", Integer.valueOf(720));
+        setF(c2, "nowMin", Integer.valueOf(14));
+        setF(c2, "hasFreeUnsignedTarget", Boolean.FALSE);
+        tg("C9·全部有固定时刻 → 仍排队（旧语义不变）", c2, "T_QUEUE");
+
+        // ③ 定时开 + 窗口内(08:00) + 12:00 固定时刻 + 有未设时刻目标 → RUN_NOW
+        Object c3 = ctx("free3");
+        setF(c3, "timerEnabled", Boolean.TRUE);
+        setF(c3, "windowAny", W_0635_1937);
+        setF(c3, "earliestPlanMin", Integer.valueOf(720));
+        setF(c3, "nowMin", Integer.valueOf(480));
+        setF(c3, "hasFreeUnsignedTarget", Boolean.TRUE);
+        tg("C10·窗口内+有未设时刻目标 → RUN_NOW", c3, "T_RUN_NOW");
+
+        // ④ 默认值 false：没设 hasFreeUnsignedTarget 的旧用例行为必须与改动前一致
+        Object c4 = ctx("free4");
+        setF(c4, "timerEnabled", Boolean.FALSE);
+        setF(c4, "windowAny", W_ALLDAY);
+        setF(c4, "earliestPlanMin", Integer.valueOf(480));
+        setF(c4, "nowMin", Integer.valueOf(5));
+        tg("C11·未设 hasFree（默认 false）→ 仍排队（向后兼容）", c4, "T_QUEUE");
+
+        // ⑤ nextAllowedMin 同口径：有未设时刻目标时不再报「排队至 12:00」，退到窗口起点 06:35(395)
+        Object c5 = ctx("free5");
+        setF(c5, "timerEnabled", Boolean.FALSE);
+        setF(c5, "windowAny", W_0635_1937);
+        setF(c5, "missBackOn", Boolean.TRUE);
+        setF(c5, "missDeadlineMin", Integer.valueOf(1260));
+        setF(c5, "earliestPlanMin", Integer.valueOf(720));
+        setF(c5, "nowMin", Integer.valueOf(14));
+        setF(c5, "hasFreeUnsignedTarget", Boolean.TRUE);
+        try {
+            Method m = SignLogic.class.getMethod("nextAllowedMin", new Class[]{c5.getClass()});
+            Object got = m.invoke(null, c5);
+            eq("C12·nextAllowedMin 有未设时刻目标 → 不再报 12:00",
+                    Integer.valueOf(((Number) got).intValue()), Integer.valueOf(395));
+        } catch (Throwable t) {
+            failed.add("C12·nextAllowedMin 调用失败（" + t.getClass().getSimpleName() + "）");
+        }
+
+        // ⑥ 同口径但 hasFree=false：nextAllowedMin 仍是 12:00
+        Object c6 = ctx("free6");
+        setF(c6, "timerEnabled", Boolean.FALSE);
+        setF(c6, "windowAny", W_0635_1937);
+        setF(c6, "missBackOn", Boolean.TRUE);
+        setF(c6, "missDeadlineMin", Integer.valueOf(1260));
+        setF(c6, "earliestPlanMin", Integer.valueOf(720));
+        setF(c6, "nowMin", Integer.valueOf(14));
+        setF(c6, "hasFreeUnsignedTarget", Boolean.FALSE);
+        try {
+            Method m = SignLogic.class.getMethod("nextAllowedMin", new Class[]{c6.getClass()});
+            Object got = m.invoke(null, c6);
+            eq("C13·nextAllowedMin 全部有固定时刻 → 仍是 12:00",
+                    Integer.valueOf(((Number) got).intValue()), Integer.valueOf(720));
+        } catch (Throwable t) {
+            failed.add("C13·nextAllowedMin 调用失败（" + t.getClass().getSimpleName() + "）");
+        }
     }
 
     // ═══════════ C 组：目标维度补签起点（2026-11-01） ═══════════

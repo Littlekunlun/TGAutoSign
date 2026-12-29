@@ -36,6 +36,8 @@ public final class TGAutoSignEntry extends XposedModule {
 
     private static final AtomicBoolean ATTACH_HOOKED = new AtomicBoolean(false);
     private static final AtomicBoolean NOTIFIED = new AtomicBoolean(false);
+    /** 自愈就绪后的重装是否已执行（回调与轮询共用，防重复装）。 */
+    private static final AtomicBoolean HEAL_REINSTALLED = new AtomicBoolean(false);
     private static volatile TGAutoSignCore CORE = null;
     private static final Set<String> HOOKED_METHODS = new HashSet<>();
     /** UI 层 bot 按钮 hook 命中总数：0 表示该宿主 UI hook 失效（如 Nagram 12.10.x），
@@ -162,6 +164,13 @@ public final class TGAutoSignEntry extends XposedModule {
         }
         CORE.start();
         installBusinessHooks();
+        // 2026-12-01（13.4 事故根治）：自愈是**后台线程**，它跑完时 hook 早就装过了。
+        //   旧实现在「映射表没有该 versionCode 档」时：install 直接 return → 后台扫描
+        //   根本没人启动（详见 HostSymbols.installInternal 的注释）→ 本次进程内所有
+        //   反射类都拿不到 → 日志刷满 ClassNotFoundException → 用户侧「TG 一更新就不能用」。
+        //   即便扫描起来了，hook 也已经在扫描完成前装完，仍然拿不到类。
+        //   这里补一条闭环：**扫描完成后再装一遍 hook**（install 内部幂等，已装的会跳过）。
+        scheduleHookReinstallAfterHeal();
         // 2026-11-08（1.7.6 修）：观察链路健康标记必须在**装完 Hook 之后**判定。
         // 1.7.5 把它放在 CORE.start() 之后，那时 anchorA/BHooked 还是 false →
         //   标记永远不置位 → 所有待处理目标都被显示成"链路不健康"（真机截图实测）。
@@ -172,6 +181,72 @@ public final class TGAutoSignEntry extends XposedModule {
             }
         } catch (Throwable ignored) {}
         notifyInjected(appContext, packageName);
+    }
+
+    /**
+     * 自愈完成后再装一遍 hook（2026-12-01，13.4 事故根治）。
+     *
+     * <p><b>为什么必须有</b>：{@link HostSymbols} 的自愈是后台线程扫宿主 dex（约 300~900ms），
+     * 而 {@code installBusinessHooks()} 在 {@code Application.attach} 里同步跑完。
+     * 两者时序必然错开 —— 装 hook 时自愈还没结果，{@code mapClass} 全部返回 null，
+     * 于是 NotificationCenter / DialogObject 这类锚点统统 ClassNotFoundException。
+     *
+     * <p>做法：轮询等自愈就绪（最多约 6 秒），一旦拿到结果就重装一次 hook。
+     * <b>幂等</b>：{@code installBusinessHooks()} 内部每个 hook 都先查已有目标再装，
+     * 已成功安装的不会重复挂（{@code HostSymbols.mapClass} 成功结果也会进 CLASS_CACHE）。
+     *
+     * <p>只在「有符号没解析出来」时才启动，符号健康时零开销。
+     */
+    private void scheduleHookReinstallAfterHeal() {
+        try {
+            if (HostSymbols.hostAdapted()) return;          // 符号已齐，无需重装
+        } catch (Throwable ignored) { return; }
+        // 2026-12-03（Telegram 13.4.2 兼容修复）：主路径改成「自愈回调」——扫描一成功就立刻重装，不看时钟。
+        //   下面这段轮询降级为兜底（自愈回调可能因为线程/时机问题没走到）。
+        HostSymbols.setHealListener(new HostSymbols.HealListener() {
+            @Override public void onHealReady(final String summary) {
+                final android.os.Handler h =
+                        new android.os.Handler(android.os.Looper.getMainLooper());
+                h.post(new Runnable() {
+                    @Override public void run() {
+                        if (HEAL_REINSTALLED.get()) return;
+                        HEAL_REINSTALLED.set(true);
+                        logInfo("自愈就绪（回调），重装业务 hook：" + summary);
+                        try { installBusinessHooks(); } catch (Throwable t) {
+                            logError("重装业务 hook 失败", t);
+                        }
+                        try { CORE.refreshAdaptation(); } catch (Throwable ignored) {}
+                    }
+                });
+            }
+        });
+        final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        final int[] tries = {0};
+        h.postDelayed(new Runnable() {
+            @Override public void run() {
+                tries[0]++;
+                boolean ready = false;
+                try { ready = HostSymbols.hostAdapted(); } catch (Throwable ignored) {}
+                // 2026-12-03：窗口从 6s（20×300ms）放宽到 30s（60×500ms）。
+                //   真机 13.4.2 首次扫描实测 686ms，但冷启动 CPU 争抢时会明显更久；
+                //   6s 超时后旧实现只打一行 error 就永久放弃 —— 那个进程从此没有锚点 A/B。
+                if (!ready && tries[0] < 60) {                 // 60 × 500ms ≈ 30s
+                    h.postDelayed(this, 500L);
+                    return;
+                }
+                if (!ready) {
+                    logError("自愈超时（30s 内未解析出宿主符号），本次进程可能功能不全 —— "
+                            + HostSymbols.summaryLine(), null);
+                    return;
+                }
+                if (HEAL_REINSTALLED.getAndSet(true)) return;  // 回调已经装过
+                logInfo("自愈已就绪（轮询兜底），重装业务 hook：" + HostSymbols.summaryLine());
+                try { installBusinessHooks(); } catch (Throwable t) {
+                    logError("重装业务 hook 失败", t);
+                }
+                try { CORE.refreshAdaptation(); } catch (Throwable ignored) {}
+            }
+        }, 300L);
     }
 
     // ---------------- 业务 hook（与 jmb界面版 插件一致） ----------------
@@ -443,11 +518,12 @@ public final class TGAutoSignEntry extends XposedModule {
             Class<?> cm = loadClass("org.telegram.tgnet.ConnectionsManager");
             Method[] ms = cm.getDeclaredMethods();
             int hooked = 0;
+            int already = 0;   // 2026-12-03：重装时已挂过的方法数（不能算作"未找到"）
             for (Method m : ms) {
                 if (!"sendRequest".equals(m.getName())) continue;
                 String key = "sendRequest#" + m.toGenericString();
                 synchronized (HOOKED_METHODS) {
-                    if (HOOKED_METHODS.contains(key)) continue;
+                    if (HOOKED_METHODS.contains(key)) { already++; continue; }
                     HOOKED_METHODS.add(key);
                 }
                 try {
@@ -467,13 +543,15 @@ public final class TGAutoSignEntry extends XposedModule {
                 } catch (Throwable ignored) {}
             }
             CORE.anchorCHooked = true;
-            logInfo("hooked ConnectionsManager.sendRequest（匹配 " + hooked + " 个方法）");
-            if (hooked == 0) logError("未找到 " + "ConnectionsManager.sendRequest" + "，该触发源在此宿主上无效", null);
+            int totalC = hooked + already;
+            logInfo("hooked ConnectionsManager.sendRequest（本轮新挂 " + hooked
+                    + "，此前已挂 " + already + "，合计 " + totalC + "）");
+            if (totalC == 0) logError("未找到 " + "ConnectionsManager.sendRequest" + "，该触发源在此宿主上无效", null);
             try {
-                Diag.hookTarget("C", "ConnectionsManager.sendRequest", true, hooked > 0, hooked,
-                        hooked > 0 ? "sendRequest" : "-");
-                Diag.hookInstall("C", "ConnectionsManager.sendRequest", hooked > 0,
-                        hooked > 0 ? null : "未找到 sendRequest");
+                Diag.hookTarget("C", "ConnectionsManager.sendRequest", true, totalC > 0, totalC,
+                        totalC > 0 ? "sendRequest" : "-");
+                Diag.hookInstall("C", "ConnectionsManager.sendRequest", totalC > 0,
+                        totalC > 0 ? null : "未找到 sendRequest");
             } catch (Throwable ignored) {}
         } catch (Throwable t) {
             logError("hook sendRequest failed", t);
@@ -541,6 +619,7 @@ public final class TGAutoSignEntry extends XposedModule {
         try {
             java.util.List<Method> targets = HostSymbols.processUpdateMethods(mc);
             int hooked = 0;
+            int already = 0;   // 2026-12-03：重装时已挂过的方法数（不能算作"无可挂方法"）
             for (Method m : targets) {
                 // 2026-11-08 F9：每个挂载点独立 id / 独立安装结果 / 独立触发计数。
                 // 为什么要拆：一个总状态无法区分「三个都装上」与「只装上其中一个」，
@@ -550,7 +629,7 @@ public final class TGAutoSignEntry extends XposedModule {
                 final int hparams = m.getParameterTypes().length;
                 String key = "processUpdate#" + m.toGenericString();
                 synchronized (HOOKED_METHODS) {
-                    if (HOOKED_METHODS.contains(key)) continue;
+                    if (HOOKED_METHODS.contains(key)) { already++; continue; }
                     HOOKED_METHODS.add(key);
                 }
                 boolean ok = false;
@@ -587,17 +666,19 @@ public final class TGAutoSignEntry extends XposedModule {
                 try { Diag.hookTarget(hid, hlabel, true, true, hparams, m.getName()); } catch (Throwable ignored) {}
                 try { Diag.hookInstall(hid, hlabel, ok, fail); } catch (Throwable ignored) {}
             }
-            logInfo("hooked MessagesController.processUpdate*（匹配 " + hooked + " 个方法）");
-            if (hooked > 0) CORE.anchorAHooked = true;
-            if (hooked == 0) logError("未找到 processUpdate* 的对应方法 → 锚点A在此宿主上无效", null);
+            int totalA = hooked + already;
+            logInfo("hooked MessagesController.processUpdate*（本轮新挂 " + hooked
+                    + "，此前已挂 " + already + "，合计 " + totalA + "）");
+            if (totalA > 0) CORE.anchorAHooked = true;
+            if (totalA == 0) logError("未找到 processUpdate* 的对应方法 → 锚点A在此宿主上无效", null);
             // 2026-11-08 F0：锚点 A 的解析/安装结果（未安装不得被描述为"已覆盖入口"）
             try {
                 StringBuilder _ms = new StringBuilder();
                 for (Method _m : targets) { if (_ms.length() > 0) _ms.append(','); _ms.append(_m.getName()); }
                 Diag.hookTarget("A", "MessagesController.processUpdate*", true, !targets.isEmpty(),
                         targets.size(), _ms.toString());
-                Diag.hookInstall("A", "MessagesController.processUpdate*", hooked > 0,
-                        hooked > 0 ? null : "未找到 processUpdate* 的对应方法");
+                Diag.hookInstall("A", "MessagesController.processUpdate*", totalA > 0,
+                        totalA > 0 ? null : "未找到 processUpdate* 的对应方法");
             } catch (Throwable ignored) {}
         } catch (Throwable t) {
             logError("hook processUpdate failed", t);
@@ -815,6 +896,12 @@ public final class TGAutoSignEntry extends XposedModule {
             hook(onResume)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept(chain -> {
+                        // 2026-12-13 修复（审计 P05）：本钩子此前只调 hookInstall，
+                        // 从未调 hookFired，钩子表里 UI_launch 恒为
+                        // 「fired=0 / HOOK_SILENT」——**无法用钩子表证明「打开 TG」
+                        // 触发真的在跑**（业务日志能佐证，但诊断面是缺口）。
+                        // hookFired 只是 AtomicLong 自增，放拦截首行，无副作用。
+                        try { Diag.hookFired("UI_launch"); } catch (Throwable ignored) {}
                         try {
                             Object thiz = chain.getThisObject();
                             if (thiz instanceof Activity) {

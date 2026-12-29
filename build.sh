@@ -86,10 +86,15 @@ if [ "${TGAS_SKIP_TESTS:-0}" != 1 ] && [ -f "$TGAS_SRC/tools/tests/SignLogicTest
         "$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign/DateUtils.java" \
         "$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign/StatsData.java" \
         "$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign/StatsSnapshot.java" \
-        "$TGAS_SRC/tools/tests/SignLogicTest.java" 2>&1; then
+        "$TGAS_SRC/tools/tests/SignLogicTest.java" \
+        "$TGAS_SRC/tools/tests/NonConclusionHistoryTest.java" 2>&1; then
     if ! java -cp "$_tcls" io.github.wlmosv_png.tgautosign.SignLogicTest; then
       rm -rf "$_tcls"
       echo "FATAL: 纯逻辑单测失败（临时跳过：TGAS_SKIP_TESTS=1）" >&2; exit 1
+    fi
+    if ! java -cp "$_tcls" io.github.wlmosv_png.tgautosign.NonConclusionHistoryTest; then
+      rm -rf "$_tcls"
+      echo "FATAL: 非结论历史统计回归测试失败（临时跳过：TGAS_SKIP_TESTS=1）" >&2; exit 1
     fi
   else
     rm -rf "$_tcls"
@@ -110,7 +115,7 @@ if [ "${TGAS_SKIP_JUDGESET:-0}" != 1 ]; then
   _gcls="${TMPDIR:-/tmp}/tgas-gcls-$$"
   rm -rf "$_gcls"; mkdir -p "$_gcls"
   _gsrc="$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign"
-  _gtests="AnnouncementLengthTest DualChainDiffTest MatchPositionTest ReplyMatchTest StageTableTest TriggerPolicyTest VerdictEvidenceTest StateLeakTest"
+  _gtests="AnnouncementLengthTest DualChainDiffTest MatchPositionTest ReplyMatchTest ReplyContextBindingTest StageTableTest TriggerPolicyTest VerdictEvidenceTest StateLeakTest"
   _gj=""
   for _t in $_gtests; do _gj="$_gj $TGAS_SRC/tools/tests/$_t.java"; done
   if javac -nowarn -encoding UTF-8 -d "$_gcls" \
@@ -126,6 +131,56 @@ if [ "${TGAS_SKIP_JUDGESET:-0}" != 1 ]; then
   else
     rm -rf "$_gcls"
     echo "FATAL: 判定链测试组编译失败（临时跳过：TGAS_SKIP_JUDGESET=1）" >&2; exit 1
+  fi
+fi
+
+# ── 日志落盘 / 轮转 / 保留 单测（2026-12-12 运行日志审计修复 P02/P03）──
+# 背景：真机 2026-12-12 当天日志被切成 4 个分片，00:00–01:30 整段消失
+#   （恰好丢掉「跨日之后」最需要审计的窗口）。根因两条：
+#   ① 每日只保留 3 个分片，第 4 次轮转删掉当日最早分片；
+#   ② pruneLogs 按文件名排序，'-'(45) < '.'(46) 使 -1 排在主文件之前，删错对象。
+# 修复后逻辑抽到纯 JVM 的 LogRotation，本测试直接跑生产代码，并用复刻的
+# 「修复前算法」做对照，证明缺陷与修复都成立。
+# 跳过：TGAS_SKIP_LOGROT=1
+if [ "${TGAS_SKIP_LOGROT:-0}" != 1 ]; then
+  echo "== 日志落盘/轮转/保留测试组 =="
+  _lcls="${TMPDIR:-/tmp}/tgas-lcls-$$"
+  rm -rf "$_lcls"; mkdir -p "$_lcls"
+  _lsrc="$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign"
+  if javac -nowarn -encoding UTF-8 -d "$_lcls" \
+        "$_lsrc/LogRotation.java" "$_lsrc/Diag.java" \
+        "$TGAS_SRC/tools/tests/LogRotationTest.java" 2>&1; then
+    if ! java -cp "$_lcls" io.github.wlmosv_png.tgautosign.LogRotationTest; then
+      rm -rf "$_lcls"
+      echo "FATAL: 日志落盘/轮转/保留测试组失败（临时跳过：TGAS_SKIP_LOGROT=1）" >&2; exit 1
+    fi
+    rm -rf "$_lcls"
+  else
+    rm -rf "$_lcls"
+    echo "FATAL: 日志落盘/轮转/保留测试组编译失败（临时跳过：TGAS_SKIP_LOGROT=1）" >&2; exit 1
+  fi
+fi
+
+# ── 批量群发纯逻辑测试组（2026-12-15 新增）──
+# BatchSend（收件人过滤/去重/上限、文本校验、节奏、错误分类）
+# BatchTask（任务状态机、取消、快照副本）—— 都是纯 JVM 类，不碰 Android。
+# 跳过：TGAS_SKIP_BATCH=1
+if [ "${TGAS_SKIP_BATCH:-0}" != 1 ]; then
+  echo "== 批量群发纯逻辑测试组 =="
+  _bcls="${TMPDIR:-/tmp}/tgas-bcls-$$"
+  rm -rf "$_bcls"; mkdir -p "$_bcls"
+  _bsrc="$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign"
+  if javac -nowarn -encoding UTF-8 -d "$_bcls" \
+        "$_bsrc/BatchSend.java" "$_bsrc/BatchTask.java" \
+        "$TGAS_SRC/tools/tests/BatchSendTest.java" 2>&1; then
+    if ! java -cp "$_bcls" io.github.wlmosv_png.tgautosign.BatchSendTest; then
+      rm -rf "$_bcls"
+      echo "FATAL: 批量群发纯逻辑测试组失败（临时跳过：TGAS_SKIP_BATCH=1）" >&2; exit 1
+    fi
+    rm -rf "$_bcls"
+  else
+    rm -rf "$_bcls"
+    echo "FATAL: 批量群发纯逻辑测试组编译失败（临时跳过：TGAS_SKIP_BATCH=1）" >&2; exit 1
   fi
 fi
 
@@ -163,6 +218,19 @@ if [ "${TGAS_SKIP_ORPHAN:-0}" != 1 ] && [ -f "$TGAS_SRC/tools/check-orphan-prefi
   echo "== 孤儿键前缀门禁 =="
   python3 "$TGAS_SRC/tools/check-orphan-prefix.py" "$TGAS_SRC" || {
     echo "FATAL: 孤儿键前缀序被破坏（临时跳过：TGAS_SKIP_ORPHAN=1）" >&2; exit 1; }
+fi
+
+# ── 账号数口径一致性门禁（2026-12-01，用户反复报「数据显示错乱」驱动）──
+# 事故：宿主 getActivatedAccountsCount() 虚报（真机见过 22，实际 2 个账号），
+#   而界面有几处直接拿它当「账号数」显示 → 同一页上下自相矛盾
+#   （上面写「4 个账号」，下面只列 2 行；或启动日志打「账号22」）。
+# 规则：界面文案必须用 accountSlots()（真实槽位）；activatedAccounts() 只能出现在
+#   内部逻辑与诊断日志（且需与真实槽位并列）。扫描上界必须钳到 ACCOUNT_SCAN_MAX。
+# 跳过：TGAS_SKIP_ACCCOUNT=1
+if [ "${TGAS_SKIP_ACCCOUNT:-0}" != 1 ] && [ -f "$TGAS_SRC/tools/check-account-count.py" ]; then
+  echo "== 账号数口径一致性门禁 =="
+  python3 "$TGAS_SRC/tools/check-account-count.py" "$TGAS_SRC" || {
+    echo "FATAL: 账号数口径不一致（临时跳过：TGAS_SKIP_ACCCOUNT=1）" >&2; exit 1; }
 fi
 
 # ── 「判不出」升级门槛门禁（2026-11-12 P0，事故驱动）──
@@ -333,10 +401,22 @@ if [ "${TGAS_SKIP_SYMBOLTEST:-0}" != 1 ] && [ -f "$TGAS_SRC/tools/tests/HostSymb
         "$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign/HostSymbols.java" \
         "$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign/host/DexReader.java" \
         "$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign/host/HostLocator.java" \
-        "$TGAS_SRC/tools/tests/HostSymbolsTest.java" 2>&1; then
+        "$TGAS_SRC/tools/tests/HostSymbolsTest.java" \
+        "$TGAS_SRC/tools/tests/HostHealStateTest.java" \
+        "$TGAS_SRC/tools/tests/HostCacheTrustTest.java" 2>&1; then
     if ! java -cp "$_scls" io.github.wlmosv_png.tgautosign.HostSymbolsTest; then
       rm -rf "$_scls"
       echo "FATAL: 宿主符号层单测失败（临时跳过：TGAS_SKIP_SYMBOLTEST=1）" >&2; exit 1
+    fi
+    # 自愈状态机（2026-12-01 审计 P0-1/P0-2）：失败必须可重试、退避必须生效
+    if ! java -cp "$_scls" io.github.wlmosv_png.tgautosign.HostHealStateTest; then
+      rm -rf "$_scls"
+      echo "FATAL: 自愈状态机回归失败（临时跳过：TGAS_SKIP_SYMBOLTEST=1）" >&2; exit 1
+    fi
+    # 缓存可信度（2026-12-01 审计 P1-3）：指纹不匹配必须丢弃
+    if ! java -cp "$_scls" io.github.wlmosv_png.tgautosign.HostCacheTrustTest; then
+      rm -rf "$_scls"
+      echo "FATAL: 自愈缓存可信度回归失败（临时跳过：TGAS_SKIP_SYMBOLTEST=1）" >&2; exit 1
     fi
   else
     rm -rf "$_scls"
@@ -358,7 +438,22 @@ if [ "${TGAS_SKIP_HOSTLOCATETEST:-0}" != 1 ] && [ -f "$TGAS_SRC/tools/tests/Host
   if javac -nowarn -encoding UTF-8 -d "$_hcls" \
         "$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign/host/DexReader.java" \
         "$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign/host/HostLocator.java" \
-        "$TGAS_SRC/tools/tests/HostLocateTest.java" 2>&1; then
+        "$TGAS_SRC/tools/tests/HostLocateTest.java" \
+        "$TGAS_SRC/tools/tests/HostCandidatesTest.java" \
+        "$TGAS_SRC/tools/tests/HostDegradationTest.java" 2>&1; then
+    # 候选池筛选的纯逻辑回归（2026-12-01，13.4 默认包事故）
+    if ! java -cp "$_hcls" io.github.wlmosv_png.tgautosign.HostCandidatesTest; then
+      rm -rf "$_hcls"
+      echo "FATAL: 宿主候选池筛选回归失败（临时跳过：TGAS_SKIP_HOSTLOCATETEST=1）" >&2
+      exit 1
+    fi
+    # 模拟宿主退化（2026-12-01 审计）：坏 APK / 无 dex / 截断 / 空 dex 必须安全降级
+    if ! java -cp "$_hcls" io.github.wlmosv_png.tgautosign.HostDegradationTest; then
+      rm -rf "$_hcls"
+      echo "FATAL: 宿主退化场景未安全降级（临时跳过：TGAS_SKIP_HOSTLOCATETEST=1）" >&2
+      exit 1
+    fi
+
     _hapk="${TGAS_HOST_APK:-}"
     if [ -z "$_hapk" ] && [ -f "$TGAS_BUILD_ROOT/fixtures/host-test.apk" ]; then
       _hapk="$TGAS_BUILD_ROOT/fixtures/host-test.apk"

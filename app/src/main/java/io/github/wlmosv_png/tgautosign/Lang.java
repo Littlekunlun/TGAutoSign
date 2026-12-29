@@ -1204,6 +1204,23 @@ public final class Lang {
         EN.put("该目标已发出，正在等回复", "Already sent; waiting for a reply");
         EN.put("该目标正在发送中，未重复发送", "Sending in progress; not sent again");
         EN.put("该目标稍后自动重试", "Will retry automatically later");
+        // 2026-12-13：三档「这次没发」拆成三句 —— 只有退避中真的会自动重试，
+        // 另两档当天不会再动，说「稍后自动重试」是承诺了不会发生的事。
+        EN.put("该目标退避中，稍后自动重试", "Backing off; will retry automatically later");
+        EN.put("该目标今日重试已用尽，需人工处置", "Retries used up today; needs manual handling");
+        EN.put("该目标今日发送次数已达上限，需人工处置", "Daily send limit reached; needs manual handling");
+        // 2026-12-13：按钮文案与实际行为核对后补充 —— 处置区按钮、清计数重发、
+        // 以及两个此前掉进 default 分支（发送被拦却提示「已发起签到」）的跳过码。
+        EN.put("需处置", "Needs handling");
+        EN.put("清计数重发", "Clear counters and resend");
+        EN.put("清掉失败与当日发送计数后立即重试", "Clears failure and daily send counters, then retries");
+        EN.put("今天已判定成功；再点重发，当日次数用尽时请用「重试一次」",
+               "Signed today; clicking again resends — if the daily limit is reached, use \"Retry once\"");
+        EN.put("「{0}」待确认，未发送；请点「重试一次」或「确认已签」处置",
+               "\"{0}\" is pending confirmation and was not sent; use \"Retry once\" or \"Confirm signed\"");
+        EN.put("测试已发起，请看该会话的返回", "Test sent; watch the reply in that chat");
+        EN.put("「{0}」今日发送次数已达上限，未发送；请点「重试一次」清计数后重发",
+               "\"{0}\" hit the daily send limit and was not sent; use \"Retry once\" to clear counters");
         EN.put("某目标", "a target");
         // ── 未识别回复重构（2026-10-06）──
         EN.put("{0} 条待学习", "{0} to learn");
@@ -1623,5 +1640,50 @@ public final class Lang {
         EN.put("小时", "h");
         EN.put("天", "d");
         EN.put("会话 {0}", "Chat {0}");
+        EN.put("取消剩余", "Cancel rest");
+        EN.put("群发进度", "Batch progress");
+        EN.put("发送内容", "Message");
+        EN.put("例如：今天有空吗？", "e.g. are you free today?");
+        EN.put("发给谁", "Send to");
+        EN.put("发送", "Send");
+        EN.put("群发文本", "Batch send");
+        EN.put("确认发送", "Send now");
+        EN.put("确认群发", "Confirm batch");
+        EN.put("0 / {0} 字", "0 / {0} chars");
+        EN.put("{0} / {1} 字", "{0} / {1} chars");
+        EN.put("一句话 · 发给多个 bot", "One text · many bots");
+        EN.put("上一次群发还没结束，先等它完成或取消", "Previous batch is still running; finish or cancel it first");
+        EN.put("全不选", "Select none");
+        EN.put("全选", "Select all");
+        EN.put("全部完成 · 成功 {0} · 失败 {1}", "All done · {0} sent · {1} failed");
+        EN.put("发送异常: {0}", "Send error: {0}");
+        EN.put("取不到该 bot 的会话数据（进会话发一条再试）", "Can't get this bot's chat data (send one message in the chat and retry)");
+        EN.put("只发私聊 bot，不发群。每条间隔几秒，避免触发限流。", "Private bots only, never groups. Each send waits a few seconds to avoid rate limits.");
+        EN.put("将向 {0} 个 bot 发送：\n{1}", "Sending to {0} bots:\n{1}");
+        EN.put("已选 0 / {0} 个 bot", "0 / {0} bots selected");
+        EN.put("已选 {0} / {1} 个 bot", "{0} / {1} bots selected");
+        EN.put("当前账号还没有私聊 bot 目标，先去「添加目标」加几个", "No private bot targets in this account yet — add some via Add target");
+        EN.put("第 {0}/{1} 条 · 成功 {2} · 失败 {3} · {4}", "Item {0}/{1} · {2} sent · {3} failed · {4}");
+        EN.put("群发启动失败: {0}", "Batch start failed: {0}");
+        EN.put("群发完成：成功 {0} · 失败 {1}", "Batch done: {0} sent · {1} failed");
+        EN.put("群发已取消：成功 {0} · 失败 {1}", "Batch cancelled: {0} sent · {1} failed");
+        EN.put("还没勾选任何 bot", "No bots selected yet");
+        EN.put("预计耗时约 {0} 秒 · 期间可取消", "About {0}s total · cancellable");
+        EN.put("已取消", "Cancelled");
+        EN.put("已完成", "Done");
+        EN.put("发送中", "Sending");
+        EN.put("内容为空", "Message is empty");
+        EN.put("内容超过 {0} 字", "Message exceeds {0} chars");
+        EN.put("触发限流，稍后再试", "Rate limited, try again later");
+        EN.put("对方拒绝或会话失效", "Rejected or chat expired");
+        EN.put("对方已屏蔽或禁止发送", "Blocked by the peer");
+        EN.put("登录态失效", "Login session expired");
+        EN.put("发送失败（{0}）", "Send failed ({0})");
+        EN.put("只有上面这段规则需要点保存；第 ③④ 步选完即生效", "Only the rule text above needs Save; steps 3 and 4 take effect immediately");
+        EN.put("保存规则", "Save rules");
+        EN.put("规则已保存", "Rules saved");
+        EN.put("打开会话 ›", "Open chat ›");
+        EN.put("打不开会话：{0}", "Cannot open chat: {0}");
+        EN.put("没有这个 bot 的用户名，打不开会话", "No username for this bot — cannot open chat");
     }
 }

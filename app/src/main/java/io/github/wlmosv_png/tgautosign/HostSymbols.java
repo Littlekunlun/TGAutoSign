@@ -121,6 +121,32 @@ public final class HostSymbols {
                 {"org.telegram.messenger.SendMessagesHelper", "org.telegram.messenger.pz"},
                 {"org.telegram.messenger.UserNameResolver", "org.telegram.messenger.c20"},
         });
+        // ────────────────────────────────────────────────────────────────
+        // Telegram 13.4.x（versionCode 73700+）—— 2026-12-01 真机事故补档。
+        //
+        // 13.4.0 的混淆形态与 13.3 有**质的不同**：R8 把整个 messenger 包的类
+        // 搬进了**默认包**（无包名前缀）。
+        //   实测 13.4.0 (73711, sha256 e1509a8b…)：
+        //     MessagesController = e47（默认包，350 方法 / 316 字段）
+        //     UserConfig         = gyb，BaseController = tb0，SharedConfig = z2a
+        // 因此 13.3 的映射档（tp/ss/…）在 13.4 上不仅名字不同，
+        // 「按包前缀筛候选」的结构自愈也会全灭 —— 用户侧「TG 一更新模块就不能用」。
+        //
+        // 本档由「修好的结构自愈」在真实 13.4.0 APK 上跑出 9/9 后写入（交叉验证：
+        // 同一套逻辑在 13.3.1 上仍得到与 73400 档**完全一致**的结果，无回归）。
+        // 注：默认包类名没有 "org.telegram.messenger." 前缀，Class.forName 直接可用。
+        CLASS_MAPS_BY_PKG.put("org.telegram.messenger|73700", new String[][]{
+                {"org.telegram.messenger.MessagesController", "e47"},
+                {"org.telegram.messenger.NotificationCenter", "he7"},
+                {"org.telegram.messenger.BaseController", "tb0"},
+                {"org.telegram.messenger.UserConfig", "gyb"},
+                {"org.telegram.messenger.SharedConfig", "z2a"},
+                {"org.telegram.messenger.MessagesStorage", "s67"},
+                {"org.telegram.messenger.DialogObject", "p93"},
+                {"org.telegram.messenger.SendMessagesHelper", "ex9"},
+                {"org.telegram.messenger.UserNameResolver", "syb"},
+        });
+
         CLASS_MAPS.put(73000L, new String[][]{
                 {"org.telegram.messenger.MessagesController", "org.telegram.messenger.wp"},
                 {"org.telegram.messenger.NotificationCenter", "org.telegram.messenger.zs"},
@@ -310,16 +336,49 @@ public final class HostSymbols {
         if (map == null) {
             sMapLabel = "运行时自愈（映射表无 versionCode=" + versionCode + " 档）";
             addLog("宿主符号：映射表无 versionCode=" + versionCode + " 档 → 交给运行时结构自愈");
+            // 2026-12-01：**在这里主动起一次后台扫描**。
+            //   旧实现直接 return，把「起扫描」的责任全推给后续的 resolveMappedClassName。
+            //   而 install 跑在 Application.attach（主线程），紧随其后的 hook 安装若拿不到类，
+            //   只会一路 ClassNotFoundException 打满日志 —— 真机 13.4 实测：
+            //   NotificationCenter / DialogObject 全是 ClassNotFoundException，
+            //   且**一条「已在后台启动结构扫描」都没有**，说明扫描根本没被触发过。
+            //   现在：无映射档 = 一定需要自愈，当场就把扫描排上，不等调用方。
+            kickBackgroundScan();
             return;
         }
         sMapLabel = "版本映射（versionCode>=72800，Telegram 13.2.0+）";
         addLog("宿主符号：原名不可用，启用 13.2.0 映射表");
 
         // 预解析并逐个做结构校验，结果写诊断（面板与日志可见）。
+        int okN = 0, missN = 0;
         for (String[] pair : map) {
             String cls = resolveMappedClassName(pair[0]);
             boolean ok = cls != null;
+            if (ok) okN++; else missN++;
             addLog((ok ? "  ✓ " : "  ✗ ") + simple(pair[0]) + " → " + (ok ? simple(cls) : "未命中"));
+        }
+        // ── 2026-12-04：映射表**不再被无条件信任** ──
+        //
+        // 事故（用户反馈汇总）：模块版本 174 + Telegram 13.2.1 / Nagram 13.3.1
+        // 这类组合上，日志显示「✓ UserConfig → c20」但其余 8 个全是「✗ 未命中」，
+        // 而签到一个都发不出去（MessagesController 为空）。
+        // 根因：pickMap 命中了某个档（包名 + 档位对得上），于是
+        //   · 不 kickBackgroundScan（那条分支只在 map == null 时走）
+        //   · 每个符号都要等**主线程**第一次真正去解析时，才懒懒地触发自愈
+        // 结果就是「映射表看起来命中了，实际 8/9 是过期名字」，用户只能反复重启。
+        //
+        // 现在：预解析阶段只要发现**过半未命中**，就当作「这个档已过期」，
+        //   立刻起后台自愈，不等任何调用方。映射表健康时（missN==0）行为完全不变。
+        // 判据取「**只要有一个未命中**」而不是「过半失配」：
+        //   用户截图实证（模块 174 + Telegram 13.2.1）—— 映射档命中，
+        //   但只有 UserConfig 撞上了（→ c20），其余 8 个全「✗ 未命中」。
+        //   若等到「过半」才自愈，5 中 4 失配这种组合仍然会带着 4 个坏符号跑。
+        //   而自愈一旦成功就**整体接管**（resolveMappedClassName 先读 sAutoFound），
+        //   且结果落盘、每装一次只扫一轮，代价可控。
+        if (missN > 0) {
+            addLog("宿主符号：映射档命中 " + okN + "/" + (okN + missN)
+                    + "，存在失配 → 启动运行时自愈（结果优先于映射表）");
+            kickBackgroundScan();
         }
     }
 
@@ -472,6 +531,90 @@ public final class HostSymbols {
     /** 后台扫描是否已在跑（防重复起线程）。 */
     private static volatile boolean sScanRunning = false;
 
+    // ── 2026-12-01 审计新增：失败退避 + 扫描代次 ──
+    /** 连续扫描失败次数（成功后归零）。用于指数退避。 */
+    private static volatile int sAutoFailCount = 0;
+    /** 下一次允许扫描的时间戳（0 = 立即可扫）。 */
+    private static volatile long sAutoNextTryAt = 0L;
+    /**
+     * 扫描代次。每次扫描自增；扫描线程完成后只有「代次仍是当前值」才允许写回结果。
+     * 用途：换 APK 路径 / 超时放弃后，迟到的旧结果不得覆盖新状态（防脏写）。
+     */
+    private static volatile long sScanGeneration = 0L;
+
+    /** 单次结构扫描的硬超时（毫秒）。实测正常解析 250~750ms，10s 留足余量。 */
+    private static final long SCAN_TIMEOUT_MS = 10_000L;
+
+    // 2026-12-01 审计复核修复（阻塞 2）：扫描结果三态。
+    /** 扫描成功并已写回。 */
+    private static final int SCAN_OK = 0;
+    /** 扫描失败（APK 读不到 / 0 命中 / 抛异常）—— 应计入失败并退避。 */
+    private static final int SCAN_FAIL = 1;
+    /** 结果作废（代次已变 / 被更新的扫描取代）—— **不是失败**，不计失败、不退避。 */
+    private static final int SCAN_SUPERSEDED = 2;
+
+    /**
+     * 执行一次结构扫描并把结果写回（2026-12-01 审计新增）。
+     *
+     * <p>拆出来的目的：把「扫描 + 结果校验 + 写回」收在一处，方便加代次/失败回滚，
+     * 也便于单测直接驱动（不依赖 Thread）。
+     *
+     * <p><b>为什么返回三态而不是 boolean</b>（复核阻塞 2）：
+     * 旧实现把「代次作废」也返回 false，两个调用方一律按失败处理 →
+     * 一次**成功**的扫描若被另一轮更新的代次挤掉，反而被记成失败并写下退避窗口。
+     * 作废不是失败，必须分开。
+     *
+     * @param gen 本轮代次；写回前校验仍是当前代次，否则丢弃（防迟到线程脏写）
+     */
+    private static int runScanLocked(long gen) {
+        String[] paths = sApkPaths;
+        if (paths == null || paths.length == 0) return SCAN_FAIL;
+        // 2026-12-01 审计复核修复（阻塞 3）：解析阶段带硬超时。
+        //   没有 deadline 时，坏 zip / IO 卡死会让扫描线程永久占住，
+        //   sScanRunning 永远为 true → 后续所有自愈请求被挡回（等同模块永久失能）。
+        //   10s 对 22k 类的正常解析（实测 250~750ms）留了 13 倍余量。
+        long deadline = System.currentTimeMillis() + SCAN_TIMEOUT_MS;
+        io.github.wlmosv_png.tgautosign.host.DexReader dr =
+                io.github.wlmosv_png.tgautosign.host.DexReader.fromApk(deadline, paths);
+        if (dr == null) {
+            addLog("宿主符号自愈：DexReader 为空（APK 读不到或解析超时 "
+                    + SCAN_TIMEOUT_MS + "ms）");
+            return SCAN_FAIL;
+        }
+        io.github.wlmosv_png.tgautosign.host.HostLocator.Result r =
+                io.github.wlmosv_png.tgautosign.host.HostLocator.locate(dr);
+        // 代次校验：扫描期间若已换路径/重开新一轮，本轮结果作废
+        if (gen != sScanGeneration) {
+            addLog("宿主符号自愈：扫描结果作废（代次已变）—— 不计失败");
+            return SCAN_SUPERSEDED;
+        }
+        int got = (r == null || r.found == null) ? 0 : r.found.size();
+        if (got == 0) {
+            addLog("宿主符号自愈：0 个符号命中，保留原状态");
+            return SCAN_FAIL;
+        }
+        sAutoFound = r.found;
+        sAutoNotes = r.notes;
+        sAutoMs = r.scanMs;
+        sAutoClasses = dr.classCount();
+        addLog("宿主符号自愈：自动定位 " + got + "/"
+                + io.github.wlmosv_png.tgautosign.host.HostLocator.LEGACY.length
+                + "（" + r.scanMs + "ms，扫描 " + sAutoClasses + " 类）");
+        for (java.util.Map.Entry<String, String> e : r.found.entrySet()) {
+            addLog("  ≈ " + e.getKey() + " → " + simple(e.getValue()));
+        }
+        for (String n : r.notes) addLog("  ! " + n);
+        // 成功 → 清掉「扫描期间写进去的 MISS」，否则 null 会让后续调用继续失败
+        CLASS_CACHE.clear();
+        MEMBER_CACHE.clear();
+        persistAutoFound();
+        sAutoTried = true;                    // 只有成功才算 tried（P0-1）
+        sSupersededRestarts = 0;              // 成功即重置「作废重起」额度
+        // 2026-12-03：扫描成功立刻通知入口重装 hook（不等 6 秒轮询）
+        fireHealReady();
+        return SCAN_OK;
+    }
+
     /**
      * 触发一次后台自愈扫描（不等待）。
      *
@@ -489,12 +632,37 @@ public final class HostSymbols {
             if (sScanRunning || sAutoFound != null) return;
             sScanRunning = true;
         }
+        final long gen = ++sScanGeneration;
         Thread t = new Thread(new Runnable() {
             @Override public void run() {
+                int st = SCAN_FAIL;
                 try {
-                    autoLocate("org.telegram.messenger.MessagesController");
-                } catch (Throwable ignored) {
+                    // 直接调 runScanLocked：后台线程不该再走 autoLocate（那会重新判主线程）
+                    st = runScanLocked(gen);
+                } catch (Throwable e) {
+                    addLog("后台自愈扫描异常：" + e);
+                    st = SCAN_FAIL;
                 } finally {
+                    if (st == SCAN_OK) {
+                        sAutoFailCount = 0;
+                        sAutoNextTryAt = 0L;
+                    } else if (st == SCAN_FAIL) {
+                        // 2026-12-01：失败也退避，避免后台线程反复重扫 22k 类
+                        sAutoFailCount++;
+                        long backoff = Math.min(60_000L, 2_000L * sAutoFailCount);
+                        sAutoNextTryAt = System.currentTimeMillis() + backoff;
+                        addLog("后台自愈失败（第 " + sAutoFailCount + " 次），"
+                                + (backoff / 1000) + "s 后可重试");
+                    }
+                    // st == SCAN_SUPERSEDED：结果被更新的一轮取代。
+                    // 2026-12-03 修复：旧实现这里什么都不做 —— 而「取代它的那一轮」
+                    //   可能根本不存在（forceAutoHeal 旧版会平白把代次 +1）。
+                    //   结果就是本进程内再也没有扫描在跑，符号永久为空。
+                    //   现在：作废后**立刻补起一轮**，保证永远有一轮在跑。
+                    if (st == SCAN_SUPERSEDED) {
+                        addLog("后台自愈结果作废，补起一轮新的扫描");
+                        restartScanSoon();
+                    }
                     sScanRunning = false;
                 }
             }
@@ -506,6 +674,81 @@ public final class HostSymbols {
         } catch (Throwable e) {
             sScanRunning = false;
             addLog("宿主符号：后台扫描线程启动失败 " + e);
+        }
+    }
+
+    /**
+     * 上一轮结果作废后补起一轮（2026-12-03）。
+     *
+     * <p>为什么不在扫描线程的 finally 里直接调 kickBackgroundScan：
+     * 那一刻 {@code sScanRunning} 还是 true，会被它自己的前置判断挡回。
+     * 这里先置位再排队，保证「作废」不会变成「永久停摆」。
+     */
+    /**
+     * 「作废后重起」的次数上限（2026-12-03 加）。
+     *
+     * <p>为什么必须有：{@code SCAN_SUPERSEDED → restartScanSoon → 新扫描 →
+     * 又因换路径被作废 → 再 restart} 理论上能自激。虽然 {@code provideApkPaths}
+     * 有「数组相同就 return」的守卫，正常不会触发，但**无限重扫 22k 类**的代价
+     * 是 CPU 与日志双爆，不能只靠「理论上不会」。超限后放弃并明确记一条。
+     */
+    static final int MAX_RESTART_ON_SUPERSEDED = 3;
+    private static volatile int sSupersededRestarts = 0;
+
+    /** 作废重起次数（只读诊断，供门禁断言「不会无限重扫」）。 */
+    public static int supersededRestartCount() { return sSupersededRestarts; }
+
+    private static void restartScanSoon() {
+        if (sApkPaths == null) return;
+        if (sSupersededRestarts >= MAX_RESTART_ON_SUPERSEDED) {
+            addLog("宿主符号：作废重起已达上限 " + MAX_RESTART_ON_SUPERSEDED
+                    + " 次，停止重试（等下次进程启动或换 APK）");
+            return;
+        }
+        sSupersededRestarts++;
+        try {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    // 让当前扫描线程先跑完 finally（sScanRunning=false）
+                    try { Thread.sleep(200L); } catch (Throwable ignored) {}
+                    kickBackgroundScan();
+                }
+            }, "TGAutoSign-scan-retry").start();
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * 自愈就绪后主动重装业务 hook（2026-12-03 新增）。
+     *
+     * <p><b>为什么必须有</b>：{@code scheduleHookReinstallAfterHeal()} 只在
+     * {@code initBusiness()} 里挂一次 6 秒轮询；进程若在那 6 秒内被回收（真机 13.4.2
+     * 实测：02:22:49 启动，02:22:49 就再没日志），轮询根本不会触发，
+     * 而重装 hook 是**唯一**能把锚点 A/B 挂上去的机会 —— 于是这个进程永久残废，
+     * 用户侧表现就是「更新后第一次不能用，得重启好几次」。
+     *
+     * <p>现在：扫描成功时直接回调到这里（跨线程 post 到主线程），
+     * 不依赖任何轮询窗口。轮询保留为兜底。
+     */
+    public interface HealListener {
+        /** 在**非主线程**回调；实现方自己切线程。 */
+        void onHealReady(String summary);
+    }
+
+    private static volatile HealListener sHealListener = null;
+
+    /** 由入口注册（模块加载时调一次即可）。 */
+    public static void setHealListener(HealListener l) {
+        sHealListener = l;
+    }
+
+    /** 扫描成功后通知（只通知一次；重复通知由调用方幂等吸收）。 */
+    private static void fireHealReady() {
+        HealListener l = sHealListener;
+        if (l == null) return;
+        try {
+            l.onHealReady(summaryLine());
+        } catch (Throwable t) {
+            addLog("自愈回调异常：" + t);
         }
     }
 
@@ -547,6 +790,17 @@ public final class HostSymbols {
         // 读盘统一放到 installInternal 里（sLoader 就绪之后）。
     }
 
+    /** base APK 的字节数（构建指纹；读不到返回 0）。 */
+    private static long apkSizeOf(String[] paths) {
+        if (paths == null || paths.length == 0) return 0L;
+        try {
+            java.io.File f = new java.io.File(paths[0]);
+            return f.isFile() ? f.length() : 0L;
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
     private static String persistKey() {
         return "hostsym_" + sPkg + "_" + sVersionCode;
     }
@@ -568,6 +822,19 @@ public final class HostSymbols {
                 if (k.length() > 0 && v.length() > 0) m.put(k, v);
             }
             if (m.isEmpty()) return;
+            // 2026-12-01：校验构建指纹。不匹配 = 换过包（换渠道/重装），缓存不可信。
+            String fp = m.remove("__apkSize");
+            long cur = apkSizeOf(sApkPaths);
+            if (fp != null && cur > 0) {
+                long saved;
+                try { saved = Long.parseLong(fp); } catch (Throwable t) { saved = -1L; }
+                if (saved > 0 && saved != cur) {
+                    addLog("宿主符号：落盘缓存来自不同的包（size " + saved
+                            + " ≠ " + cur + "），丢弃并重新扫描");
+                    return;
+                }
+            }
+            if (m.isEmpty()) return;
             // 落盘的结果必须仍然可加载，否则视为脏数据丢弃（宿主可能被降级/换包）
             for (String v : m.values()) {
                 if (!canLoad(v)) { addLog("宿主符号：落盘缓存已失效（类不存在），丢弃"); return; }
@@ -583,19 +850,38 @@ public final class HostSymbols {
         }
     }
 
+    /**
+     * 把自愈结果序列化为落盘串（2026-12-01 审计复核修复，替代原空洞测试）。
+     *
+     * <p>抽成**纯函数**的原因：原来的「指纹行必须保留」测试是自己往 Store 里塞
+     * {@code __apkSize=} 再读回来 —— 断言只复读了测试自己的输入，永远绿，
+     * 真正的写入路径完全没有覆盖。抽出来后门禁可以直接断言「给定 map，
+     * 序列化结果首行必须是指纹」，缺陷无处可藏。
+     *
+     * <p>格式：首行 {@code __apkSize=<n>}，随后每行 {@code Key=Value}。
+     *
+     * @param m        符号映射（键为旧名简单名，值为实际类名）
+     * @param apkSize  base APK 字节数（0 表示读不到，仍写指纹行但值为 0）
+     */
+    static String serializeAutoFound(java.util.Map<String, String> m, long apkSize) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("__apkSize=").append(apkSize);
+        if (m != null) {
+            for (java.util.Map.Entry<String, String> e : m.entrySet()) {
+                if (e.getKey() == null || e.getValue() == null) continue;
+                sb.append('\n').append(e.getKey()).append('=').append(e.getValue());
+            }
+        }
+        return sb.toString();
+    }
+
     /** 把自愈结果写盘。 */
     private static void persistAutoFound() {
         Store sp = sStore;
         java.util.Map<String, String> m = sAutoFound;
         if (sp == null || m == null || m.isEmpty()) return;
         try {
-            StringBuilder sb = new StringBuilder();
-            for (java.util.Map.Entry<String, String> e : m.entrySet()) {
-                if (e.getKey() == null || e.getValue() == null) continue;
-                if (sb.length() > 0) sb.append('\n');
-                sb.append(e.getKey()).append('=').append(e.getValue());
-            }
-            sp.put(persistKey(), sb.toString());
+            sp.put(persistKey(), serializeAutoFound(m, apkSizeOf(sApkPaths)));
             addLog("宿主符号：自愈结果已落盘（" + m.size() + " 个）");
         } catch (Throwable t) {
             addLog("宿主符号：落盘失败 " + t);
@@ -615,6 +901,12 @@ public final class HostSymbols {
             sAutoTried = false;
             sAutoFound = null;
             sAutoNotes = null;
+            // 2026-12-01：换路径 = 全新一轮，代次自增让在跑的旧扫描结果作废；
+            //   同时清失败计数与退避窗口（新 APK 值得立即试一次）。
+            sScanGeneration++;
+            sAutoFailCount = 0;
+            sAutoNextTryAt = 0L;
+            sSupersededRestarts = 0;          // 真换了 APK → 额度重置
         }
     }
 
@@ -644,41 +936,75 @@ public final class HostSymbols {
             kickBackgroundScan();
             return null;
         }
+        // 2026-12-01 审计修复（P0-1 / P0-2）：
+        //   旧实现在扫描**之前**把 sAutoTried 置 true，失败时只写日志不回滚 ——
+        //   一次扫描失败（IO 忙 / dex 异常 / 超时）就让本进程内所有符号永久不可用，
+        //   用户只能杀进程重开。这正是"宿主更新后必须重启好几次才行"的成因。
+        //   现在：
+        //     · 只有**拿到非空结果**才算 tried（失败可重试）
+        //     · 连续失败做指数退避，避免失败后每条调用都重扫 22k 类
+        //     · 扫描带代次号，超时/换路径后旧线程的结果一律丢弃（防脏写）
+        //     · 超时后放弃本轮，**不写缓存**（绝不用半成品覆盖好缓存）
+        long nowMs = System.currentTimeMillis();
+        if (nowMs < sAutoNextTryAt) return null;          // 退避窗口内不重试
         if (!sAutoTried) {
             synchronized (HostSymbols.class) {
                 if (!sAutoTried) {
-                    sAutoTried = true;
+                    final long gen = ++sScanGeneration;    // 本轮代次
+                    int st = SCAN_FAIL;
                     try {
-                        io.github.wlmosv_png.tgautosign.host.DexReader dr =
-                                io.github.wlmosv_png.tgautosign.host.DexReader.fromApk(sApkPaths);
-                        io.github.wlmosv_png.tgautosign.host.HostLocator.Result r =
-                                io.github.wlmosv_png.tgautosign.host.HostLocator.locate(dr);
-                        sAutoFound = r.found;
-                        sAutoNotes = r.notes;
-                        sAutoMs = r.scanMs;
-                        sAutoClasses = dr == null ? 0 : dr.classCount();
-                        addLog("宿主符号自愈：自动定位 " + r.found.size() + "/"
-                                + io.github.wlmosv_png.tgautosign.host.HostLocator.LEGACY.length
-                                + "（" + r.scanMs + "ms，扫描 " + sAutoClasses + " 类）");
-                        for (java.util.Map.Entry<String, String> e : r.found.entrySet()) {
-                            addLog("  ≈ " + e.getKey() + " → " + simple(e.getValue()));
-                        }
-                        for (String n : r.notes) addLog("  ! " + n);
-                        // 自愈成功 → 必须清掉「扫描期间写进去的 MISS」，
-                        // 否则缓存里的 null 会让后续所有调用继续失败。
-                        if (sAutoFound != null && !sAutoFound.isEmpty()) {
-                            CLASS_CACHE.clear();
-                            MEMBER_CACHE.clear();
-                            persistAutoFound();          // 落盘：下次启动免扫描
-                        }
+                        st = runScanLocked(gen);
                     } catch (Throwable t) {
-                        addLog("宿主符号自愈失败：" + t);
+                        addLog("宿主符号自愈异常：" + t);
+                        st = SCAN_FAIL;
                     }
+                    if (st == SCAN_OK) {
+                        sAutoFailCount = 0;
+                        sAutoNextTryAt = 0L;
+                    } else if (st == SCAN_FAIL) {
+                        // 失败 → 允许重试，但要退避
+                        sAutoFailCount++;
+                        long backoff = Math.min(60_000L, 2_000L * sAutoFailCount);
+                        sAutoNextTryAt = System.currentTimeMillis() + backoff;
+                        addLog("宿主符号自愈失败（第 " + sAutoFailCount
+                                + " 次），" + (backoff / 1000) + "s 后重试");
+                    }
+                    // SCAN_SUPERSEDED：作废，不计失败、不退避
                 }
             }
         }
         java.util.Map<String, String> f = sAutoFound;
         return f == null ? null : f.get(simple(legacy));
+    }
+
+    // ── 2026-12-01 审计新增：只读诊断接口（供门禁/面板判断自愈健康度）──
+
+    /** 连续扫描失败次数（成功后归零）。 */
+    public static int autoFailCount() { return sAutoFailCount; }
+
+    /** 下一次允许扫描的时间戳（0 = 立即可扫）。 */
+    public static long autoNextTryAt() { return sAutoNextTryAt; }
+
+    /** 是否已有可用符号结果（内存或磁盘恢复）。 */
+    public static boolean autoReady() { return sAutoFound != null && !sAutoFound.isEmpty(); }
+
+    /**
+     * 自愈是否已被标记为"试过"（只有**成功**才允许为 true）。
+     *
+     * <p>这是 P0-1 的核心不变量：失败时若它为 true，本进程内就永远不会再扫描，
+     * 用户只能杀进程重开。门禁直接断言它，比间接观察失败计数更可靠。
+     */
+    public static boolean autoTried() { return sAutoTried; }
+
+    /**
+     * 自愈健康度一句话（面板与门禁用）。
+     * 语义：ready = 有结果；fails = 连续失败次数；retryIn = 距下次可试的秒数。
+     */
+    public static String autoHealth() {
+        long wait = sAutoNextTryAt - System.currentTimeMillis();
+        return (autoReady() ? "ready" : "not-ready")
+                + " fails=" + sAutoFailCount
+                + " retryIn=" + (wait > 0 ? (wait / 1000 + "s") : "now");
     }
 
     /** 自愈结果摘要（面板显示用）；未触发过返回 null。 */
@@ -712,6 +1038,31 @@ public final class HostSymbols {
         sAutoTried = false;
         sAutoFound = null;
         sAutoNotes = null;
+        // 2026-12-01 审计复核修复（阻塞 1）：
+        //   P0-2 引入退避后，这里若不清 sAutoNextTryAt，随后的 autoLocate 会在
+        //   「退避窗口内」直接 return null —— 「强制重跑」被静默吞掉，
+        //   而 healOnceForMessagesController 的重试次数照样被消耗（名存实亡）。
+        //   强制重跑语义上就是「不管退避，立刻试一次」。
+        sAutoFailCount = 0;
+        sAutoNextTryAt = 0L;
+        // ── 2026-12-03 修复（1.7.4 在 13.4.2 上「整进程永久失明」的第二个死因）──
+        //
+        // 旧实现无条件 `sScanGeneration++`，本意是「作废在跑的旧扫描」。
+        // 但它把**正在跑、而且本来就正确**的那一轮也作废了：
+        //   ① install() 已经 kickBackgroundScan()，扫描线程正在跑；
+        //   ② CORE 启动后第一次取 MessagesController 失败 → 走到这里 → 代次 +1；
+        //   ③ 在跑的扫描完成 → runScanLocked 发现代次已变 → 返回 SCAN_SUPERSEDED；
+        //   ④ 这个分支「什么都不做」：不写结果、不记失败、**也不重新起扫描**；
+        //   ⑤ 主线程上的 autoLocate 永远只 kick 一次（sScanRunning 期间直接返回）——
+        //      于是本进程内符号永久为空，运行日志刷「MessagesController 为空(account=N)」，
+        //      用户侧就是「签到不了，必须杀进程重开」。
+        //   真机 13.4.2 实测：进程活了两分半，符号一直是 ✗。
+        //
+        // 现在：路径没变（provideApkPaths 才代表换了 APK，那里才该作废），
+        //   所以不再动代次；并且**保证一定有一轮扫描在跑**。
+        if (!sScanRunning && sApkPaths != null) {
+            kickBackgroundScan();
+        }
         addLog("强制重跑宿主符号自愈（映射档可能跨大版本失配）");
     }
 
@@ -905,6 +1256,21 @@ public final class HostSymbols {
                 // 提示的返回类型可能因 fork/版本不同（例如返回自定义接口），退回参数表唯一性。
                 m = findMethodStructural(owner, types, null, staticReq);
             }
+            // ── 2026-12-03 兜底（13.4.2 实测补）：单例访问器的形态判据 ──
+            //
+            // 事故：MC(o77) 上 static (I) 有两个（s1→self、w1→SharedPreferences）。
+            // 一旦返回类型提示没命中（映射表无档 + 自愈结果还没写回），
+            // 纯参数表判定就是「多候选」→ 返回 null → getInstance 永远解不出来。
+            // 这里给「getInstance」这一个符号加形态兜底：
+            //   static (int) -> 自身，且**全类唯一**。R8 不会为一个类生成两个
+            //   「单例访问器」形态的方法，所以这条判据是安全的（歧义即放弃）。
+            if (m == null && "getInstance".equals(legacy) && sMapped) {
+                m = findUniqueSelfFactory(owner, types, staticReq);
+                if (m != null) {
+                    addDiag("形态兜底命中 " + simple(owner.getName()) + ".getInstance"
+                            + sig(types) + " → " + m.getName());
+                }
+            }
             if (m != null) addDiag("结构解析方法 " + simple(owner.getName()) + "." + legacy + sig(types)
                     + " → " + m.getName());
         }
@@ -984,6 +1350,29 @@ public final class HostSymbols {
             if (map != null) {
                 for (String[] pair : map) if (pair[1].equals(n)) return pair[0];
             }
+            // ── 2026-12-03 修复（1.7.4 在 Telegram 13.4.2 上「签到全灭」的直接死因）──
+            //
+            // 事故链（真机 73941 实测）：
+            //   · 映射表没有 73941 档 → pickMap 返回 null → 本方法**只能返回混淆名 o77**；
+            //   · 于是 METHOD_RET_HINTS / FIELD_TYPE_HINTS / MEMBER_HINTS 三个提示表
+            //     全部按 "o77#getInstance(int)" 之类的键去查 → 一条都命中不了；
+            //   · 提示失效后 method() 退化成「纯参数表唯一性」判定；
+            //   · 而 13.4.2 的 MessagesController(o77) 上恰有 **两个** static (I) 方法
+            //     （s1 → self、w1 → SharedPreferences）→ 多候选 → findMethodStructural 返回 null；
+            //   · 于是 getInstance 解不出来 → getMessagesController() 恒 null
+            //     → 运行日志刷「MessagesController 为空(account=N)」→ 一个都签不了。
+            //
+            // 关键点：**自愈明明已经把类找回来了**（日志「自愈 9/9」），死在成员解析这一步。
+            // 现在从自愈结果反查旧名（sAutoFound 是 simpleName → 实际名），
+            // 让提示表在新版本首发（映射表还没补档）时依然有效。
+            java.util.Map<String, String> auto = sAutoFound;
+            if (auto != null) {
+                for (java.util.Map.Entry<String, String> e : auto.entrySet()) {
+                    if (e.getValue() != null && e.getValue().equals(n)) {
+                        return "org.telegram.messenger." + e.getKey();
+                    }
+                }
+            }
         }
         return n;
     }
@@ -1042,6 +1431,37 @@ public final class HostSymbols {
             c = c.getSuperclass();
         }
         return hits.size() == 1 ? hits.get(0) : null;
+    }
+
+    /**
+     * 单例访问器形态兜底（2026-12-03，13.4.2 事故驱动）。
+     *
+     * <p>判据：{@code static} + 参数表匹配 + **返回类型是 owner 自身**，
+     * 且整条父类链上满足该形态的方法**唯一**。
+     *
+     * <p>为什么安全：R8 对一个类只会保留一个「自己造自己」的静态工厂
+     * （Telegram 的 {@code getInstance(int)}）。13.4.2 实测
+     * {@code o77.s1(I)->o77} 唯一，另一个 {@code w1(I)->SharedPreferences} 被返回类型排除。
+     * 真有多个时返回 null —— 宁可这条不通，也不拿错方法。
+     */
+    private static Method findUniqueSelfFactory(Class<?> owner, Class<?>[] types, Boolean staticReq) {
+        if (owner == null) return null;
+        if (staticReq != null && !staticReq.booleanValue()) return null;   // 必须是 static
+        Method hit = null;
+        Class<?> c = owner;
+        while (c != null && c != Object.class) {
+            Method[] ms;
+            try { ms = c.getDeclaredMethods(); } catch (Throwable t) { ms = new Method[0]; }
+            for (Method m : ms) {
+                if (!Modifier.isStatic(m.getModifiers())) continue;
+                if (types != null && !sameTypes(m.getParameterTypes(), types)) continue;
+                if (m.getReturnType() != owner) continue;
+                if (hit != null) return null;      // 歧义 → 放弃
+                hit = m;
+            }
+            c = c.getSuperclass();
+        }
+        return hit;
     }
 
     private static boolean sameTypes(Class<?>[] a, Class<?>[] b) {

@@ -88,20 +88,35 @@ public final class HostLocator {
 
         // ② BaseController —— MessagesController 的父类
         String bc = r.superOf(mcCls);
-        if (bc == null || !bc.startsWith(PKG)) {
+        // 2026-12-01：不再要求父类在 org.telegram.messenger 包下 ——
+        //   13.4.0 起 R8 把业务类搬进默认包（MessagesController=Le47; 父类 Ltb0;），
+        //   旧判据 `bc.startsWith("org.telegram.messenger.")` 会直接止损，后面 7 个符号全丢。
+        //   现在只要求「父类不是 java.lang.Object / 框架类」即可。
+        if (bc == null || OBJECT.equals(bc) || isForeignNamespace(bc)) {
             res.notes.add("BaseController: " + mcCls + " 的父类异常（" + bc + "）");
             return;
         }
         res.found.put("BaseController", bc);
 
-        // ③ NotificationCenter —— (int,Object[])->void 且体内调用 SparseArray.keyAt(I)I
+        // ③ NotificationCenter —— (int,Object[])->void + 体内调用 keyAt + **父类为 Object**
+        //
+        // 2026-12-01 加严（13.4 实测）：旧判据只要求「有 (int,Object[])->void + 提到 keyAt」，
+        //   在 13.4 上命中 2 个（tq1 / he7）→ 多候选 → 判定失败。
+        //   其中 tq1 是 UI 类（父类 org.telegram.ui.ActionBar.e），he7 才是真正的
+        //   NotificationCenter（父类 Object，static f(int)->he7 即 getInstance，
+        //   k(int,Object[]) 即 postNotificationName，实例字段是 6 个 SparseArray）。
+        //   加两条结构判据即可唯一：① 父类 Object（单例控制器不继承 UI/Controller 基类）；
+        //   ② 存在 static (int) -> 自身 的工厂方法。
         List<String> nc = new ArrayList<>();
         for (String c : cands) {
-            boolean sig = false;
+            if (!OBJECT.equals(r.superOf(c))) continue;
+            boolean sig = false, factory = false;
+            String selfDesc2 = "L" + c.replace('.', '/') + ";";
             for (DexReader.MethodInfo m : r.methodsOf(c)) {
-                if ("(I[Ljava/lang/Object;)".equals(m.params) && "V".equals(m.ret)) { sig = true; break; }
+                if ("(I[Ljava/lang/Object;)".equals(m.params) && "V".equals(m.ret)) sig = true;
+                if (m.isStatic && "(I)".equals(m.params) && selfDesc2.equals(m.ret)) factory = true;
             }
-            if (!sig) continue;
+            if (!sig || !factory) continue;
             for (String ref : r.invokeRefsOf(c)) {
                 if (ref != null && ref.contains("keyAt")) { nc.add(c); break; }
             }
@@ -162,13 +177,27 @@ public final class HostLocator {
         // `members(..., "^[A-Za-z]$")` 同源。不加这条收窄，13.2.2 上有 8 个候选；
         // 加上后唯一命中 rz。（R8 会把次要方法压成 a/b/c…，这是它的稳定副产物。）
         List<String> smh = new ArrayList<>();
+        // 2026-12-04：排除已确定符号（MC / BC）。MC 也满足下面整套形态判据，
+        //   不排掉就是「2 个候选 → 当歧义拒掉」，真机 Nagram 实测就卡在这。
+        java.util.Set<String> settled = new java.util.HashSet<String>(res.found.values());
         for (String c : cands) {
+            if (settled.contains(c)) continue;
             if (!bc.equals(r.superOf(c))) continue;
             boolean selfStatic = false, big = false;
+            // 2026-12-04 修（未混淆 fork 全灭的第二个同源假设）：
+            //   原来 `selfStatic` 与 `big` 都被 `m.name.length() != 1 → continue` 卡住。
+            //   那条判据是为 R8 混淆产物写的（次要方法被压成 a/b/c…）；
+            //   而未混淆的 fork 里单例访问器就叫 getInstance（10 个字母）
+            //   → selfStatic 恒 false → SendMessagesHelper 候选恒 0
+            //   → 真机 Nagram 13.0.2 实测自愈停在 8/9。
+            //   现在只对 `big`（≥10 参的宽方法）保留单字母收窄 —— 那条是用来
+            //   把同为 BC 子类的宽类排掉的、与命名风格强相关，仍有效；
+            //   `selfStatic` 改回**按结构判定**（static + (int) + 返回自身），
+            //   与混淆与否无关，本来就是最硬的判据。
+            String _selfDesc = "L" + c.replace('.', '/') + ";";
             for (DexReader.MethodInfo m : r.methodsOf(c)) {
+                if (m.isStatic && "(I)".equals(m.params) && _selfDesc.equals(m.ret)) selfStatic = true;
                 if (m.name == null || m.name.length() != 1) continue;
-                if (m.isStatic && "(I)".equals(m.params)
-                        && ("L" + c.replace('.', '/') + ";").equals(m.ret)) selfStatic = true;
                 if (m.paramCount >= 10) big = true;
             }
             if (!selfStatic || !big) continue;
@@ -189,12 +218,33 @@ public final class HostLocator {
         }
         pick(res, "SendMessagesHelper", smh);
 
-        // ⑨ UserNameResolver —— 唯一 new TL_contacts_resolveUsername 的类
+        // ⑨ UserNameResolver —— new TL_contacts_resolveUsername + **解析器形态**
+        //
+        // 2026-12-01 加严（13.4 实测）：旧判据「提到 TL_contacts_resolveUsername 就算」
+        //   在 13.4 上命中 14 个类（多个 UI/工具类都会 new 这个请求）→ 多候选 → 判定失败。
+        //   真正的 UserNameResolver（13.4 = syb）形态很特殊：
+        //     · 父类 java.lang.Object（纯逻辑工具，不继承 Controller/UI）；
+        //     · 有一个 **返回非 void**、参数表是 (String,String,回调) 的方法
+        //       —— 13.4 实测 syb->a(String,String,yzb) 返回 ts8；
+        //   这条把「发请求的 UI 类」全部排除，只剩解析器本身。
         List<String> unr = new ArrayList<>();
         for (String c : cands) {
+            if (!OBJECT.equals(r.superOf(c))) continue;
+            boolean mention = false;
             for (String ref : r.invokeRefsOf(c)) {
-                if (ref != null && ref.contains("TL_contacts_resolveUsername;-><init>")) { unr.add(c); break; }
+                if (ref != null && ref.contains("TL_contacts_resolveUsername;-><init>")) { mention = true; break; }
             }
+            if (!mention) continue;
+            boolean resolverShape = false;
+            for (DexReader.MethodInfo m : r.methodsOf(c)) {
+                if ("V".equals(m.ret)) continue;                    // 必须是返回值的方法
+                String p2 = m.params;
+                // 形态：前两个参数都是 String（用户名 + 可选参数），返回值非 void
+                if (!p2.startsWith("(Ljava/lang/String;Ljava/lang/String;")) continue;
+                resolverShape = true;
+                break;
+            }
+            if (resolverShape) unr.add(c);
         }
         pick(res, "UserNameResolver", unr);
 
@@ -214,17 +264,118 @@ public final class HostLocator {
     }
 
     /**
-     * 候选类：{@code org.telegram.messenger} 包下的**顶层短名类**。
-     * R8 产出的混淆名一律 ≤4 字符（wp/zs/d1/d20/g20…），据此把两万类收窄到千级。
+     * 候选类池（2026-12-01 重做，事故驱动）。
+     *
+     * <p><b>旧实现为什么必然失效</b>：只收 {@code org.telegram.messenger} 包下 ≤4 字符的顶层类。
+     * 13.4.0 起 R8 把**整个 messenger 包的类都搬进了默认包** ——
+     * 实测 13.4.0(73711) 的 MessagesController 是 {@code Le47;}（默认包，350 方法/316 字段），
+     * UserConfig 是 {@code Lgyb;}，BaseController 是 {@code Ltb0;}。
+     * 于是按包前缀筛出的候选只剩 2 个 → MessagesController 候选=[] →
+     * 自愈 0/9 全灭 → 用户侧「TG 一更新模块就不能用」。
+     *
+     * <p><b>现在</b>：不再用包名做**准入**条件，改为
+     * <ol>
+     *   <li>排除明显无关的命名空间（android\/androidx\/kotlin\/java\/org.telegram.tgnet 等）；</li>
+     *   <li>只要**顶层短名**（无 {@code $}、无内部 {@code .}）且名字长度 ≤ {@link #NAME_MAX}；</li>
+     *   <li>保留原包名类（老版本与未混淆 fork 行为不变）。</li>
+     * </ol>
+     * 收窄仍靠「短名」这一条 —— R8 的混淆名一律短，两万类里绝大多数是第三方库的长名。
      */
     private static Set<String> shortTopLevelClasses(DexReader r) {
-        Set<String> out = new LinkedHashSet<>();
-        for (String c : r.classes()) {
-            if (!c.startsWith(PKG)) continue;
-            String s = c.substring(PKG.length());
-            if (s.indexOf('$') >= 0 || s.indexOf('.') >= 0) continue;
-            if (s.length() <= 4) out.add(c);
+        Set<String> out = collect(r, NAME_MAX);
+        // 2026-12-01 审计（P2-1）：自适应放宽。
+        //   混淆名长度不是恒定的（13.2/13.3 是 2~3 字符，13.4 出现 3~4 字符）。
+        //   若未来某版把短名整体推到 7~8 字符，固定 NAME_MAX=6 会让候选池塌到个位数
+        //   → 结构指纹全部"多候选/无候选"→ 自愈失效。候选过少时按 8 再收一次。
+        if (out.size() < MIN_CANDIDATES) {
+            Set<String> wider = collect(r, NAME_MAX_WIDE);
+            if (wider.size() > out.size()) return wider;
         }
         return out;
+    }
+
+    /** 候选池低于这个数就认为「短名阈值把小类名挡掉了」，需要放宽。 */
+    /** 候选池低于此值即认为短名阈值过窄，触发放宽（供门禁断言）。 */
+    public static final int MIN_CANDIDATES = 500;
+    /** 放宽后的短名上限。 */
+    /** 放宽后的短名上限（供门禁断言）。 */
+    public static final int NAME_MAX_WIDE = 8;
+
+    private static Set<String> collect(DexReader r, int maxName) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String c : r.classes()) {
+            if (isCandidateClass(c, maxName)) out.add(c);
+        }
+        return out;
+    }
+
+    /**
+     * 单个类是否进入候选池（2026-12-01 审计抽出）。
+     *
+     * <p>抽出来的原因：准入逻辑原来内联在 {@link #collect} 里，
+     * 单测只能间接测 {@code isForeignNamespace}，抓不到
+     * 「有人把准入改回包前缀判断」这种变异 —— 而那正是 13.4 全灭的成因。
+     * 现在谓词公开，门禁可以直接断言「默认包类必须入选」。
+     */
+    public static boolean isCandidateClass(String c, int maxName) {
+        if (c == null) return false;
+        // ① 排除确定无关的命名空间（保留 org.telegram.* 与默认包）
+        if (isForeignNamespace(c)) return false;
+        String s = c.lastIndexOf('.') < 0 ? c : c.substring(c.lastIndexOf('.') + 1);
+        if (s.indexOf('$') >= 0) return false;                  // 内部类
+        // ② 2026-12-04 根因修复：宿主自有命名空间**不看长度**。
+        //    未混淆的 fork（Nagram / Turrit / Extera …）保留原始长名 ——
+        //    MessagesController 短名 18 字符，被旧的 ≤6 阈值整池挡死，
+        //    于是自愈 0/9、只能人工给每个 fork 补映射表（用户报的「适配太累」）。
+        //    这里按**命名空间**分线：TG 自己的包一律入选，默认包才用短名判据。
+        if (isHostOwnNamespace(c)) return true;
+        if (s.length() > maxName) return false;                 // 默认包长名 = 非混淆产物
+        return true;
+    }
+
+    /**
+     * 是否属于「宿主自有代码」的命名空间（2026-12-04）。
+     *
+     * <p>判据：{@code org.telegram.messenger.} 前缀，且**不是**已经判外域的子包
+     * （{@code .ui.} / {@code .tgnet} / {@code .voip} 等）。
+     *
+     * <p>为什么要单列这条：R8 混淆只改**名字**、不改包结构（混淆宿主里这些类会被搬到
+     * 默认包，包前缀自然消失）；而未混淆的 fork 保留原名与包名。
+     * 于是「包前缀存在」本身就是「这个类没被混淆」的证据 ——
+     * 对它套用短名阈值只会把整个 fork 的符号全部挡在门外。
+     */
+    public static boolean isHostOwnNamespace(String c) {
+        if (c == null) return false;
+        if (!c.startsWith("org.telegram.messenger.")) return false;
+        // 子包排除：这些是 UI / 音视频 / 工具，不是业务控制器（与 isForeignNamespace 同源）
+        if (c.startsWith("org.telegram.messenger.ui.")) return false;
+        if (c.startsWith("org.telegram.messenger.voip.")) return false;
+        if (c.startsWith("org.telegram.messenger.video.")) return false;
+        if (c.startsWith("org.telegram.messenger.audioinfo.")) return false;
+        if (c.startsWith("org.telegram.messenger.support.")) return false;
+        if (c.startsWith("org.telegram.messenger.time.")) return false;
+        return true;
+    }
+
+    /** 混淆短名的最大长度。R8 实测 2~4（wp\/e47\/gyb\/tb0），给到 6 留余量。 */
+    public static final int NAME_MAX = 6;
+
+    /**
+     * 是否属于与宿主业务无关的命名空间。
+     *
+     * <p>只排「一定不是」的：Android 框架、第三方库、Kotlin 运行时、TG 的网络层。
+     * {@code org.telegram.messenger.*} 与**默认包**都必须保留 ——
+     * 13.4 起 R8 把业务类搬到了默认包。
+     */
+    public static boolean isForeignNamespace(String c) {
+        if (c.startsWith("android.") || c.startsWith("androidx.")) return true;
+        if (c.startsWith("java.") || c.startsWith("javax.")) return true;
+        if (c.startsWith("kotlin") || c.startsWith("kotlinx.")) return true;
+        if (c.startsWith("dalvik.")) return true;
+        if (c.startsWith("org.telegram.tgnet")) return true;      // 网络层（含 TLRPC）
+        if (c.startsWith("org.telegram.ui.")) return true;         // UI 层（含 LaunchActivity）
+        if (c.startsWith("com.google.") || c.startsWith("com.android.")) return true;
+        if (c.startsWith("com.facebook.") || c.startsWith("com.coremedia.")) return true;
+        return false;
     }
 }

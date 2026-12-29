@@ -79,6 +79,8 @@ public final class Keys {
      * 判据只看"是不是今天标的"，与 sent_at_ 存不存在无关。
      */
     public static String pendingDay(String p, String id){ return p + "pendcfm_day_" + id; }
+    /** 待确认置位时刻（毫秒）。2026-12-29 新增：待确认「冷却到期 → 自动重试」的判据。 */
+    public static String pendingAt(String p, String id) { return p + "pendcfm_at_" + id; }
     public static String pendingNote(String p, String id){ return p + "pendcfm_note_" + id; }
     /**
      * **执行结果归类码**（resultCode 串）。
@@ -233,7 +235,7 @@ public final class Keys {
             // 新增键时：**按长度插入到正确位置**，并跑 check-orphan-prefix.py。
             "fail_laststamp_", "panelstale_day_", "pendcfm_result_", "pendcfm_note_",
             "result_round_", "fail_streak_", "fails_today_", "pendcfm_day_", "fail_alert_",
-            "panelstale_", "silent_day_", "fail_date_", "fails_day_", "retry_day_", "round_day_",
+            "panelstale_", "pendcfm_at_", "silent_day_", "fail_date_", "fails_day_", "retry_day_", "round_day_",
             "signed_at_", "answered_", "ev_grade_", "ev_round_", "peerkind_", "permfail_",
             "retry_at_", "learned_", "miss_at_", "pendcfm_", "sent_at_", "sign_at_", "frozen_",
             "msg_id_", "send_n_", "silent_", "snooze_", "nr_ok_", "retry_", "round_", "title_",
