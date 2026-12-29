@@ -258,6 +258,9 @@ public final class TGAutoSignCore {
      */
     private final java.util.Set<String> SUMMARY_SENT_TODAY =
             java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    /** 定时延迟告警按天+目标去重集合（防 45 秒心跳刷屏写盘）。 */
+    private final java.util.Set<String> LATE_LOGGED_TODAY =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
     private final java.util.concurrent.ConcurrentLinkedQueue<String> swallowedRecent = new java.util.concurrent.ConcurrentLinkedQueue<String>();
     private boolean dlgModeLogged = false;   // 对话框实现方式只报告一次
     private int dlgFallbackLogged = 0;       // 自绘卡片日志限次（避免刷屏）
@@ -18551,16 +18554,6 @@ public final class TGAutoSignCore {
                         ? Lang.tf("计划 {0}·延迟 {1}", hhmm(fireMin), humanSpan(lateMs))
                         : Lang.tf("计划 {0}", hhmm(fireMin));
 
-                // ── B：大额延迟（>30 分钟）额外告警一次 ──
-                // 一次就够了：toastOnce 5 分钟内去重，日志按天去重，不会刷屏。
-                if (lateMs > 30L * 60L * 1000L) {
-                    logw("[定时] 延迟告警：" + m.get("text") + " 计划 " + hhmm(fireMin)
-                         + "，实际晚了 " + humanSpan(lateMs)
-                         + "（触发时宿主进程未运行 —— 系统回收或后台受限）");
-                    toastDaily("timerlate",
-                            Lang.tr("有目标延迟签到：Telegram 后台被系统限制了。\n想准点请在系统设置里允许 TG 后台活动 / 关闭电池优化。"));
-                }
-
                 if (win) {
                     delayMs = 3000L + (long) (random.nextInt(12000));      // 窗口内：3~15 秒内签
                     tag = "[定时] 签到 " + m.get("text") + "（" + when + "）";
@@ -18582,6 +18575,18 @@ public final class TGAutoSignCore {
                     // 且不受执行时任务被取消的影响。
                     try { stateStore.markMissTriggered(prefix, id, System.currentTimeMillis()); }
                     catch (Throwable _eMT) { noteSwallowed("sweepDue-missmark", _eMT); }
+                }
+
+                // ── B：大额延迟（>30 分钟）额外告警一次 ──
+                // 放在跳过判断之后 + 按天按目标去重，避免退避/重试用尽目标每 45 秒刷屏写盘。
+                if (lateMs > 30L * 60L * 1000L) {
+                    if (SignLogic.claimDailyKey(LATE_LOGGED_TODAY, todayStr(), prefix + id)) {
+                        logw("[定时] 延迟告警：" + m.get("text") + " 计划 " + hhmm(fireMin)
+                             + "，实际晚了 " + humanSpan(lateMs)
+                             + "（触发时宿主进程未运行 —— 系统回收或后台受限）");
+                    }
+                    toastDaily("timerlate",
+                            Lang.tr("有目标延迟签到：Telegram 后台被系统限制了。\n想准点请在系统设置里允许 TG 后台活动 / 关闭电池优化。"));
                 }
                 armTask(m, delayMs, true, tag, _schedAcc);
                 return;

@@ -66,6 +66,7 @@ public final class SignLogicTest {
         resolveSignMinuteTests();
         savedMsgScope();
         randomOrderTests();
+        dailyAlertDedupTests();
 
         System.out.println("----------------------------------------");
         System.out.println("通过 " + passed + " / 失败 " + failed.size());
@@ -2029,6 +2030,26 @@ public final class SignLogicTest {
         int[] pStuck = SignLogic.randomOrderIndices(three, "B,C,A", stuckRng);
         String stuckOut = SignLogic.joinOrder(three, pStuck);
         tru("随机序·极端碰撞兜底交换必不等于prev", !"B,C,A".equals(stuckOut) && pStuck.length == 3);
+    }
+
+    /** ── 延迟告警按天去重（防 45 秒心跳刷屏）───────────────────── */
+    private static void dailyAlertDedupTests() {
+        java.util.Set<String> seen = new java.util.HashSet<String>();
+        tru("去重·首次放行A", SignLogic.claimDailyKey(seen, "2026-12-29", "acc0_5570577927_cb1"));
+        tru("去重·同日重复A拦截", !SignLogic.claimDailyKey(seen, "2026-12-29", "acc0_5570577927_cb1"));
+        tru("去重·同日另一目标B放行", SignLogic.claimDailyKey(seen, "2026-12-29", "acc0_-1001911305383_1"));
+        tru("去重·同日重复B拦截", !SignLogic.claimDailyKey(seen, "2026-12-29", "acc0_-1001911305383_1"));
+        eq("去重·当日集合大小=2", Integer.valueOf(seen.size()), Integer.valueOf(2));
+
+        // 跨天：新的一天重新放行，同时清理旧日期条目防止常驻进程内存增长
+        tru("去重·次日A重新放行", SignLogic.claimDailyKey(seen, "2026-12-30", "acc0_5570577927_cb1"));
+        eq("去重·次日自动清理旧日条目(大小=1)", Integer.valueOf(seen.size()), Integer.valueOf(1));
+        tru("去重·次日重复A拦截", !SignLogic.claimDailyKey(seen, "2026-12-30", "acc0_5570577927_cb1"));
+
+        // 边界：空参数安全返回 false
+        tru("去重·null集合", !SignLogic.claimDailyKey(null, "2026-12-30", "k"));
+        tru("去重·空日期", !SignLogic.claimDailyKey(seen, "", "k"));
+        tru("去重·空键", !SignLogic.claimDailyKey(seen, "2026-12-30", ""));
     }
 
 

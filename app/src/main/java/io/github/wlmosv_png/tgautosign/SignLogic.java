@@ -4672,4 +4672,33 @@ public final class SignLogic {
         }
         return out;
     }
+
+    /**
+     * 按天幂等占坑（用于延迟告警等日志去重，防止 45 秒心跳反复刷盘）。
+     *
+     * @param seen  进程内去重集合（支持并发 Set）
+     * @param today 今日日期串（如 "2026-12-29"）
+     * @param key   业务维度键（如 prefix + id）
+     * @return true = 今日首次出现并成功占坑；false = 今日已记过或参数无效
+     */
+    public static boolean claimDailyKey(java.util.Set<String> seen, String today, String key) {
+        if (seen == null || today == null || today.length() == 0 || key == null || key.length() == 0) {
+            return false;
+        }
+        String dayPrefix = today + "|";
+        String token = dayPrefix + key;
+        if (seen.contains(token)) return false;
+        // 跨天顺手清理旧日期条目，避免常驻宿主内存缓慢增长
+        java.util.List<String> stale = null;
+        for (String existing : seen) {
+            if (existing != null && !existing.startsWith(dayPrefix)) {
+                if (stale == null) stale = new ArrayList<String>();
+                stale.add(existing);
+            }
+        }
+        if (stale != null) {
+            for (String s : stale) seen.remove(s);
+        }
+        return seen.add(token);
+    }
 }
