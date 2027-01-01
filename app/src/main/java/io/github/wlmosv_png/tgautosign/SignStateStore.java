@@ -18,7 +18,7 @@ package io.github.wlmosv_png.tgautosign;
  *   I2. opt_ 表示"今天已发出、尚无结论"。与 last_ 分离；有最终结论时清掉。
  *   I3. 写 last_ 必须同时清 opt_ / pendcfm_ / panelstale_ / silent_ / retry_，
  *       并清 fail_streak_（否则"连续失败天数"会跨过成功的日子继续累加）。
- *   I4. 所有状态键用 commit()：闸门依赖紧随其后的读。
+ *   I4. 状态事务用 commit() 确认持久化；同进程 apply() 也立即更新内存。
  *   I5. pendcfm_ = "需要人看一眼"，pendcfm_note_ = 为什么（resultCode）。
  *       一次执行必须落到恰好一个归类；有结论时两者都清（见 markResult）。
  */
@@ -109,11 +109,76 @@ public final class SignStateStore {
     }
 
     /** 今天是否"已发出、且还在等结论的时效内"。 */
+    // A round alone is insufficient: two automatic sends can share it.
+    public static final class Attempt {
+        final String prefix, id, day;
+        final int round;
+        final long sent;
+        private final java.util.concurrent.atomic.AtomicBoolean handled = new java.util.concurrent.atomic.AtomicBoolean();
+        Attempt(String p, String i, String d, int r, long at) {
+            prefix=p; id=i; day=d; round=r; sent=at;
+        }
+        public boolean claim() { return handled.compareAndSet(false,true); }
+    }
+
+    public boolean matchesAttempt(Attempt t) {
+        return t.sent > 0 && t.day.equals(today()) && t.round == roundOf(t.prefix,t.id)
+                && t.sent == store.l(Keys.sentAt(t.prefix,t.id),0L)
+                && !isSignedToday(t.prefix,t.id) && !pendingIsToday(t.prefix,t.id);
+    }
+
     public boolean isSentPendingFresh(String prefix, String id, long ttlMs) {
         if (!isOptimisticToday(prefix, id)) return false;
         long sent = store.l(Keys.sentAt(prefix, id), 0L);
         if (sent <= 0L) return true;   // 有 opt_ 无时间戳：保守视为在飞
         return System.currentTimeMillis() - sent < ttlMs;
+    }
+
+    public long retryDeadline(String p, String id) {
+        long daily = today().equals(store.s(Keys.retryDay(p,id), "")) ? store.l(Keys.retryAt(p,id), 0L) : 0L;
+        return Math.max(daily, store.l(Keys.serverWait(p,id), 0L));
+    }
+
+    public boolean serverWaiting(String p, String id, long now) {
+        return store.l(Keys.serverWait(p,id), 0L) > now;
+    }
+
+    public synchronized void deferServer(String p, String id, long now, long seconds) {
+        long delay = seconds > 0 ? seconds : 60L;
+        long until = delay > (Long.MAX_VALUE - now - 1500L) / 1000L ? Long.MAX_VALUE : now + delay*1000L + 1500L;
+        String k = Keys.serverWait(p,id);
+        if (until > store.l(k,0L)) store.tx(ed -> ed.putLong(k, until));
+    }
+
+    // Persist the first progress deadline per actual send, not per incoming notification.
+    private String progressToken(String p, String id, long now) {
+        long sent = store.l(Keys.sentAt(p,id), 0L);
+        if (sent <= 0 || sent > now || !isOptimisticToday(p,id) || isSignedToday(p,id)
+                || pendingIsToday(p,id)) return null;
+        return today() + ":" + roundOf(p,id) + ":" + sent + ":";
+    }
+
+    public static final long PROGRESS_MS = 90_000L;
+    public long progressDeadline(String p, String id, long now) {
+        String value = store.s(Keys.progress(p,id), "");
+        if (value.isEmpty()) return 0L;
+        String token = progressToken(p,id,now);
+        if (token == null || !value.startsWith(token)) return 0L;
+        try { return Long.parseLong(value.substring(token.length())); }
+        catch (NumberFormatException malformed) { return 0L; }
+    }
+
+    public synchronized boolean expireProgress(String p, String id, long now, long expected) {
+        if (expected <= 0 || now < expected || progressDeadline(p,id,now) != expected) return false;
+        markResult(p,id,SignLogic.R_REPLIED_UNK);
+        return pendingIsToday(p,id);
+    }
+
+    public synchronized boolean beginProgress(String p, String id, long now) {
+        String token = progressToken(p,id,now);
+        if (token == null || progressDeadline(p,id,now) > 0) return false;
+        return store.tx(ed -> ed.putString(Keys.progress(p,id), token + (now + PROGRESS_MS))
+                .putString(Keys.answered(p,id), today()));
     }
 
     /** 连续失败天数（跨天自动视为 0）。 */
@@ -155,7 +220,7 @@ public final class SignStateStore {
      * 只对需要处置的归类写 pendcfm_；成功/失败这类自解释的不写
      * （失败有 retry_ 与 fail_streak_ 表达，成功有 last_）。
      */
-    public void markResult(String prefix, String id, int result) {
+    public synchronized void markResult(String prefix, String id, int result) {
         try {
             // 2026-10-28 治本：**今天已经签上了**就不再接受异常归类。
             // 否则 sweep / 超时兜底等路径会在成功之后又把「判不出」写回去，
@@ -183,8 +248,8 @@ public final class SignStateStore {
             if (isSignedToday(prefix, id)) {
                 store.tx(ed -> ed.remove(Keys.opt(prefix, id))
                                  .remove(Keys.sentAt(prefix, id))
-                                 .remove("result_" + id)
-                                 .remove("result_day_" + id));
+                                 .remove(Keys.result(prefix, id))
+                                 .remove(Keys.resultDay(prefix, id)));
                 return;
             }
             /* 无论什么归类 —— bot 已经结束了这一轮，opt_ 和 sent_at_ 必须清掉。
@@ -200,8 +265,8 @@ public final class SignStateStore {
                 // 界面 statusOf() 读不到 → 落回「待签」（用户实测：
                 // 日志明明写着「命中失败词 → 判定未成功」，列表却显示待签）。
                 // 现在 result_ 独立存，任何归类都能如实显示。
-                ed.putString("result_" + id, SignLogic.resultCode(result));
-                ed.putString("result_day_" + id, today());
+                ed.putString(Keys.result(prefix, id), SignLogic.resultCode(result));
+                ed.putString(Keys.resultDay(prefix, id), today());
                 ed.putInt(Keys.resultRound(prefix, id), _curRound);   // 本轮专属，供跨轮隔离
                 if (result == SignLogic.R_NO_REPLY) {
                     // 只有过了证据门才走到这里 → 打上资格标记；读取方认标记才敢说"未回复"
@@ -251,8 +316,8 @@ public final class SignStateStore {
             //   于是它写的原因几乎永远读不到，与注释承诺的"让界面如实显示原因"相反。
             //   现在与 markResult 保持一致，同时写本轮轮次。
             final int curRound = roundOf(prefix, id);
-            store.tx(ed -> ed.putString("result_" + id, SignLogic.resultCode(result))
-                             .putString("result_day_" + id, today())
+            store.tx(ed -> ed.putString(Keys.result(prefix, id), SignLogic.resultCode(result))
+                             .putString(Keys.resultDay(prefix, id), today())
                              .putInt(Keys.resultRound(prefix, id), curRound));
         } catch (Throwable t) { swallow("markReason", t); }
     }
@@ -283,9 +348,9 @@ public final class SignStateStore {
             // 2026-10-28：已签 → 没有异常归类可谈（历史残留也不显示）
             if (isSignedToday(prefix, id)) return -1;
             // 独立键优先（按天有效；跨天视为无归类）
-            String d = store.s("result_day_" + id, "");
+            String d = store.s(Keys.resultDay(prefix, id), "");
             if (d != null && d.equals(today())) {
-                int r = SignLogic.resultOfCode(store.s("result_" + id, ""));
+                int r = SignLogic.resultOfCode(store.s(Keys.result(prefix, id), ""));
                 if (r >= 0) {
                     // 2026-11-08 P0：**轮次隔离** —— 旧轮的结论不得作用于新轮。
                     // 重试不删除 result_（证据不破坏性删除），但用 result_round_ 标记它属于哪一轮；
@@ -304,7 +369,9 @@ public final class SignStateStore {
         } catch (Throwable ignored) {}
 
         try {
-            if (!store.b(Keys.pendingCfm(prefix, id), false)) return -1;
+            if (!pendingIsToday(prefix, id)) return -1;
+            int rr = store.i(Keys.resultRound(prefix, id), 0);
+            if (rr != 0 && rr != roundOf(prefix, id)) return -1;
             return SignLogic.resultOfCode(store.s(Keys.pendingResult(prefix, id), ""));
         } catch (Throwable t) { return -1; }
     }
@@ -348,9 +415,10 @@ public final class SignStateStore {
      * 判定命中那行属于 INFO/DEBUG，会被落盘采样丢掉（lv>=LV_WARN 才必写），
      * 于是用户排障时完全看不到「凭什么判成功」。现在把命中词写进同一条 WARN。
      */
-    public boolean markSigned(String prefix, String id, String reason) {
+    public synchronized boolean markSigned(String prefix, String id, String reason) {
         try {
-            boolean first = !isSignedToday(prefix, id);
+            final String day = today();
+            boolean first = !day.equals(store.s(Keys.last(prefix,id), ""));
             /* 2026-11-08 P0：**原子状态更新**。
                原先「写 last_/signed_at_（tx1）」与「clearPostSignState（tx2）」是两次提交，
                中间被打断就留下「已签 + 仍有 pendcfm_」的撕裂态（用户看到"明明签了还要确认"）。
@@ -360,7 +428,7 @@ public final class SignStateStore {
             final boolean _first = first;
             store.tx(ed -> {
                 if (_first) {
-                    ed.putString(Keys.last(prefix, id), today())
+                    ed.putString(Keys.last(prefix, id), day)
                       .putLong(Keys.signedAt(prefix, id), nowMs);
                 }
                 clearPostSignKeys(ed, prefix, id);
@@ -376,11 +444,11 @@ public final class SignStateStore {
     }
 
     /**
-     * 撤销"今日已签"并计入一次重试（失败路径）。
+     * 失败只更新未完成目标，撤销已签必须由用户显式操作。
      * @param retryLimit 重试上限
      * @param backoffMs  退避时长
      */
-    public void markFailed(String prefix, String id, int retryLimit, long backoffMs) {
+    public synchronized void markFailed(String prefix, String id, int retryLimit, long backoffMs) {
         try {
             // 2026-11-28 修（跨天重试计数不归零 → 第二天永久"重试已用尽"）：
             //   原实现直接读累计 retry_ 再加一，只做 Math.min 封顶，从不判断 retryDay_。
@@ -389,11 +457,11 @@ public final class SignStateStore {
             //   第二天 cur 仍是 3，Math.min(4,3) 恒为 3 —— 计数再也涨不动也永不回落，
             //   配合 SignGate.retryExhausted 就是「第二天怎么都不再重试」。
             //   现在按天归零：日戳不是今天 → 视为新的一天，从 0 重新计。
+            if (isSignedToday(prefix,id)) return;
             int curRaw = store.i(Keys.retry(prefix, id), 0);
             final int cur = today().equals(store.s(Keys.retryDay(prefix, id), "")) ? curRaw : 0;
             store.tx(ed -> {
-                ed.remove(Keys.last(prefix, id))
-                  .remove(Keys.opt(prefix, id))
+                ed.remove(Keys.opt(prefix, id))
                   .remove(Keys.sentAt(prefix, id))  /* 2026-09-30: 失败也清 sent_at_，防 sweep 误判 */
                   .putInt(Keys.retry(prefix, id), Math.min(cur + 1, retryLimit))
                   .putLong(Keys.retryAt(prefix, id), System.currentTimeMillis() + backoffMs)
@@ -436,8 +504,8 @@ public final class SignStateStore {
           .remove(prefix + "retry_click_" + id)
           .remove("nr_" + prefix + id)
           .remove("nrday_" + prefix + id)
-          .remove("result_" + id)
-          .remove("result_day_" + id);
+          .remove(Keys.result(prefix, id))
+          .remove(Keys.resultDay(prefix, id));
     }
 
     /** 清掉与"今日已签"互斥的全部状态键。【唯一入口】 */
@@ -465,8 +533,8 @@ public final class SignStateStore {
                     // 2026-10-28 修：独立归类键也必须一起清 ——
                     // resultOf() **优先**读它，残留会让"已签"的目标仍显示「判不出」
                     // （真机实测：last_=今天 而 result_=replied_unknown）。
-                    .remove("result_" + id)
-                    .remove("result_day_" + id));
+                    .remove(Keys.result(prefix, id))
+                    .remove(Keys.resultDay(prefix, id)));
             clearFailStreak(prefix, id);
         } catch (Throwable t) { swallow("clearPostSignState", t); }
     }
@@ -647,7 +715,7 @@ public final class SignStateStore {
      *     它们若留着，就会让新轮一开跑就被旧轮的超时逻辑命中。
      *   · last_（已签事实）与 ev_*（证据归档）**一律不动**。
      */
-    public void resetRoundStateForRetry(String prefix, String id) {
+    public synchronized void resetRoundStateForRetry(String prefix, String id) {
         try {
             final int nr = roundOf(prefix, id) + 1;
             store.tx(ed -> {

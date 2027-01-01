@@ -1035,6 +1035,7 @@ public final class SignLogic {
             }
         }
 
+        if (unsafeReminder(in.reply)) return new StageResult(V_UNKNOWN, STAGE_NON_CONCLUSION, "", "");
         // ── S5 REMINDER：命令式重复提示 ──
         if (isDuplicateReminder(in.reply)) {
             return new StageResult(V_SIGNED, STAGE_REMINDER, DUPLICATE_REMINDER_HIT,
@@ -1746,6 +1747,7 @@ public final class SignLogic {
         // ── 命令式重复提示：明确结论，优先于成功侧词表与公告守卫（2026-11-01）──
         // 「请勿重复签到！」= 今天已经签过了。它含推广语，但不该被当广告吞掉；
         // 也因为它带"请勿"，凭否定守卫永远走不通 —— 必须在这里直接给出结论。
+        if (unsafeReminder(reply)) return new Object[]{Integer.valueOf(V_UNKNOWN), ""};
         if (isDuplicateReminder(reply)) {
             return new Object[]{Integer.valueOf(V_SIGNED), DUPLICATE_REMINDER_HIT};
         }
@@ -2058,6 +2060,7 @@ public final class SignLogic {
         // 2026-11-01：命令式重复提示先于通用 DUP 词表 ——
         // 「请勿重复签到」既过不了 negated（"请勿"被判成否定），
         // 也过不了 isLikelyAnnouncement（句子后半段是推广）。
+        if (unsafeReminder(reply)) return new Object[]{Integer.valueOf(V_UNKNOWN), ""};
         if (isDuplicateReminder(reply)) {
             return new Object[]{Integer.valueOf(V_SIGNED), DUPLICATE_REMINDER_HIT};
         }
@@ -3101,6 +3104,7 @@ public final class SignLogic {
         public boolean inFlight;            // pendingSigns 命中
         public boolean sentPendingFresh;    // opt_ == today 且 sent_at 在时效内
         public boolean retryExhausted;      // 今日重试达上限
+        public boolean serverWaiting; // unlike daily backoff, also applies to explicit retries
         public boolean inBackoff;           // now < retryAt
         public boolean disabled;            // 暂停/冻结/被排除（目标级）
         public boolean accountDisabled;     // 所在账号被停用（账号级，见 SKIP_ACCOUNT_DISABLED）
@@ -3155,6 +3159,7 @@ public final class SignLogic {
         // 放在最前，且 manual 也不放行 —— 否则「停用」形同虚设：
         // 用户停用后点一下「立即签到」就能绕过，与开关语义矛盾。
         if (g.accountDisabled) return SKIP_ACCOUNT_DISABLED;
+        if (g.serverWaiting) return SKIP_BACKOFF;
         if (g.inFlight) return SKIP_IN_FLIGHT;                 // 并发保护，manual 也不放行
         if (!g.manual) {
             if (g.signedToday) return SKIP_ALREADY_SIGNED;
@@ -3690,6 +3695,16 @@ public final class SignLogic {
         return markedDay.equals(today);
     }
 
+    /**
+     * 用户是否已明确「忽略今天」（日戳 = 今天）。
+     * 语义：待处理（卡住的目标）扫描据此跳过该目标 —— 用户处理完就不该再提示。
+     * 跨天自然失效（只认今天）；空 / 无日戳一律 false（不误伤）。
+     */
+    public static boolean ignoredToday(String ignoredDay, String today) {
+        if (ignoredDay == null || ignoredDay.length() == 0) return false;
+        return today != null && ignoredDay.equals(today);
+    }
+
     // ══════════════════════════════════════════════════════════════════
     //  待确认「冷却到期 → 自动重试」（2026-12-29 修「没有自动重试、天天要手点」）
     // ══════════════════════════════════════════════════════════════════
@@ -3709,43 +3724,89 @@ public final class SignLogic {
     /** 待确认后多久允许自动重试一次。 */
     public static final long PENDING_AUTO_RETRY_MS = 20L * 60 * 1000;
 
+    /** Auto retry never inherits manual privileges, even when bypassing check cooldown. */
+    public static boolean batchUsesManual(boolean force, String reason) {
+        return force && !"自动重试".equals(reason);
+    }
+
+    /** Automatic recovery is scoped to this sweep's account-local target IDs. */
+    public static boolean batchTargetSelected(String reason, java.util.Set<String> ids, String id) {
+        return !"自动重试".equals(reason) || (ids != null && ids.contains(id));
+    }
+
+    // Only qualified silence or a replaced button panel can justify an unattended replay.
+    public static boolean retryEvidence(int result, boolean qualifiedSilence, boolean answered,
+                                        long pendingAt, long panelAt, long now) {
+        if (result == R_NO_REPLY) return qualifiedSilence && !answered;
+        return result == R_BTN_STALE && panelAt > pendingAt && panelAt <= now && now-panelAt <= 90000L;
+    }
+
+    public static boolean replyCandidate(int replyTo, int sentId) {
+        return replyTo <= 0 || (sentId > 0 && replyTo == sentId);
+    }
+
     /**
-     * 待确认是否「冷却到期、可以自动解除并重试」。
+     * 引用回复**没对上**我们发出的那条消息时，是否允许退回到「会话级」关联。
      *
-     * @param pendingAtMs 待确认置位时刻（毫秒；0 = 老数据没记，走 fallback 判据）
-     * @param nowMs       当前时刻
-     * @param attempts    今日已发送次数（send_n_）
-     * @param retryToday  今日重试计数（用户点「忽略今天」会写 RETRY_LIMIT）
-     * @param retryLimit  今日重试上限
-     * @return true = 可以自动解除待确认 → 让它有机会再发一次
+     * 为什么群聊必须禁止（两条接收链口径统一）：
+     *   群里 bot 回「签到成功」时，reply_to 常常指向**别人**发出的那条指令。
+     *   一旦允许降级，这条回复会被算到我们那个仍在等的目标头上 ——
+     *   同群多人签到（或群里有人手动签到）就是妥妥的假成功，而且会写 last_，
+     *   当天不再补签。宁可漏判（进待确认，用户一眼能看到），也不误记账。
+     *   长消息链原本允许降级，短链（judgeReplyByPeer）已禁止 —— 现在统一到这里。
      *
-     * <p>**2026-12-29 补的老数据出口**：pendcfm_at_ 是本次新加的键，
-     *   之前被标成待确认的目标**没有**它。原来这里「0 → 不猜 → false」
-     *   会让这些目标永远解不开（真机 9056177964 在 12-28 21:16 就被标、
-     *   至今卡在那里）。所以：pendingAtMs 缺失时，退回用 `pendDayId` 推断 ——
-     *   若「今天标的」这一条为真，且今天已经过了冷却期（用当天零点作保守
-     *   起点也必然已到点），则允许解除。这不是「猜」：日期标记是当时亲手写的。
+     * 私聊为什么保留：私聊只有唯一的对话方（bot 本人），它引用历史菜单/旧结果
+     *   不影响归属；若一并禁止，「bot 引用自己的上一条消息回结果」的老机器人
+     *   会永远判不出。
      */
+    public static boolean quoteMismatchFallback(boolean group) {
+        return !group;
+    }
+
+    /**
+     * 多候选消歧：若「最新候选」比「次新候选」至少新 minGapMs，返回它的下标；否则 -1（不猜）。
+     *
+     * 用于「同一会话挂了多个已发出、等结论的目标」时决定该把这条回复算给谁。
+     * 判据保守：两次签到之间的间隔通常以分钟计，只有明显错开时才敢认；
+     * 并发触发（同一轮两条几乎同时发出）仍是 0 差 → 不猜 → 交给用户确认。
+     */
+    public static int newestGapWinner(long[] sentAt, long minGapMs) {
+        if (sentAt == null || sentAt.length == 0) return -1;
+        int idx = -1;
+        long best = 0L, second = 0L;
+        for (int i = 0; i < sentAt.length; i++) {
+            long v = sentAt[i];
+            if (v > best) { second = best; best = v; idx = i; }
+            else if (v > second) { second = v; }
+        }
+        if (idx < 0 || best <= 0L) return -1;
+        if (sentAt.length == 1) return idx;
+        return (best - second >= minGapMs) ? idx : -1;
+    }
+
+    /**
+     * 判定去重键。**必须带账号前缀**。
+     *
+     * 事故形态：两个账号同时在同一个群里时，同一条群消息（同样的 dialogId + msgId）
+     * 会被先到的那个账号判掉并写入去重表 → 后一个账号的目标这一天永远等不到这条回复
+     * （表现为「账号2 明明 bot 回了却判不出」）。加入 prefix 后两个账号各判各的。
+     */
+    public static String verdictKey(String prefix, long did, int mid, String text) {
+        return (prefix == null ? "" : prefix) + did + ":" + mid + ":"
+                + (text == null ? 0 : text.hashCode());
+    }
+
     public static boolean pendingAutoRetryDue(long pendingAtMs, long nowMs, int attempts,
                                                int retryToday, int retryLimit) {
         return pendingAutoRetryDue(pendingAtMs, nowMs, attempts, retryToday, retryLimit, 0L);
     }
 
-    /** 带老数据兜底起点（todayStartMs）的重载。 */
+    /** Kept for source compatibility. A day stamp does not prove the cooldown start. */
     public static boolean pendingAutoRetryDue(long pendingAtMs, long nowMs, int attempts,
                                                int retryToday, int retryLimit, long todayStartMs) {
-        if (retryToday >= retryLimit) return false;            // 用户已放弃 / 次数用尽
-        if (attempts >= MAX_SEND_ATTEMPTS) return false;      // 今日发送次数硬闸
-        long since;
-        if (pendingAtMs > 0L) {
-            since = pendingAtMs;
-        } else if (todayStartMs > 0L) {
-            since = todayStartMs;      // 老数据：用当天零点作保守起点（必已过冷却）
-        } else {
-            return false;              // 两个都没有 → 不猜
-        }
-        if (nowMs - since < PENDING_AUTO_RETRY_MS) return false;
-        return true;
+        if (attempts <= 0 || retryToday < 0 || retryToday >= retryLimit || attempts >= MAX_SEND_ATTEMPTS) return false;
+        if (pendingAtMs <= 0L || pendingAtMs > nowMs) return false;
+        return nowMs - pendingAtMs >= PENDING_AUTO_RETRY_MS;
     }
 
     /**
@@ -4681,23 +4742,21 @@ public final class SignLogic {
      *
      * 本判据**优先于**公告守卫 —— 它是业务结论，不是营销语。
      */
+    // Require one contiguous action. Never join a submission warning with a different clause.
+    private static final java.util.regex.Pattern REPEAT_ACTION = java.util.regex.Pattern.compile(
+            "(?:请勿|勿|不要|别|无需|不用|禁止)\\s*(?:重复|再次)\\s*(?:签到|打卡|领取)(?!按钮|申请|操作)");
+    private static final java.util.regex.Pattern REPEAT_CONFLICT = java.util.regex.Pattern.compile(
+            "(?:尚未|还没|未曾|还未|没有|未)\\s*(?:签到|打卡|领取|开放|开始)|(?:明天|明日|稍后)才(?:开放|开始)|活动期间|活动规则|签到规则|签到须知|每日只能|请勿重复点击");
+
+    public static boolean unsafeReminder(String text) {
+        return text != null && (text.contains("重复") || text.contains("再次"))
+                && REPEAT_CONFLICT.matcher(text).find();
+    }
+
     public static boolean isDuplicateReminder(String reply) {
-        try {
-            if (reply == null || reply.length() == 0) return false;
-            String r = reply.toLowerCase(java.util.Locale.US);
-            boolean hasRepeat = r.contains("重复") || r.contains("再次") || r.contains("又签到")
-                    || r.contains("又签了");
-            if (!hasRepeat) return false;
-            boolean hasAct = r.contains("签到") || r.contains("打卡") || r.contains("领取")
-                    || r.contains("签过") || r.contains("check");
-            if (!hasAct) return false;
-            // 明确失败 / 异常优先：这类文本里出现"重复"多为别的原因
-            if (r.contains("失败") || r.contains("错误") || r.contains("异常")
-                    || r.contains("已过期") || r.contains("过期")) return false;
-            return r.contains("请勿") || r.contains("勿") || r.contains("不要")
-                    || r.contains("别") || r.contains("无需") || r.contains("不用")
-                    || r.contains("禁止");
-        } catch (Throwable t) { return false; }
+        return reply != null && !unsafeReminder(reply) && !reply.contains("失败")
+                && !reply.contains("错误") && !reply.contains("异常") && !reply.contains("过期")
+                && REPEAT_ACTION.matcher(reply).find();
     }
 
     /** 命中成功词、却被「公告守卫」拦下的那个词（没有则返回 null）。

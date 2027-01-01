@@ -73,6 +73,28 @@ public final class Lang {
     private static final Map<String, String> EN = new HashMap<String, String>();
 
     static {
+        EN.put("账号已切换，请重新打开规则页面", "Account changed; reopen the rules page");
+        EN.put("第 {0} 行正则无效，未保存：{1}", "Invalid regex on line {0}; not saved: {1}");
+        EN.put("目标已变更，请重新选择", "Target changed; please select it again");
+        EN.put("结果未知", "Result unknown");
+        EN.put("已取消", "Cancelled");
+        EN.put("等待在途结果", "Waiting for in-flight results");
+        EN.put("未知 {0} · 取消 {1}", "Unknown {0} · Cancelled {1}");
+        EN.put("群发结算：成功 {0} · 失败 {1} · 未知 {2} · 取消 {3}", "Batch settled: sent {0} · failed {1} · unknown {2} · cancelled {3}");
+
+        EN.put("目标已删除", "Target was deleted");
+        EN.put("作者的其他项目", "More projects by wlmosv");
+        EN.put("展开三个项目", "Explore three projects");
+        EN.put("wlmosv 的其他开源项目，点击查看详情", "Explore more open-source projects by wlmosv");
+        EN.put("TIM 聊天记录浏览与多格式导出", "Browse TIM chats & export in multiple formats");
+        EN.put("查看项目介绍与使用说明", "Project overview & documentation");
+
+        EN.put("不止签到，还有这些开源工具", "More open-source tools by wlmosv");
+        EN.put("关闭项目推荐", "Dismiss project recommendations");
+        EN.put("同一作者 · 本地工具与开发效率", "Local-first tools & developer productivity");
+        EN.put("截图整理与本地 OCR 搜索", "Screenshot organization & local OCR search");
+        EN.put("APK 结构索引 · MCP 开发工具", "APK structure index & MCP developer tools");
+
         // ── 短词表：空间紧张的等宽 chip（英文优先取这里）──
         EN_SHORT.put("全部目标", "All");
         EN_SHORT.put("只看重要", "Important");
@@ -1020,6 +1042,19 @@ public final class Lang {
         EN.put("已有判定词都在页面底部「我已经学会的词」里，可以随时加一个、删一个。", "All your learned phrases live under \"Phrases I've learned\" at the bottom — add or remove any time.");
         EN.put("判为成功后，撤掉模块自己发出的那条签到指令，群里不留痕。只删自己发的，失败或判不出时保留现场。", "Once a check-in is judged successful, delete the command this module sent, leaving no trace in the group. Only its own messages are removed; on failure or unknown, everything stays for inspection.");
         EN.put("签到成功后删除指令", "Delete the command after a successful check-in");
+        // ── /jmb 命令入场动画（2026-12-31）──
+        EN.put("命令入场动画", "Command entry animation");
+        EN.put("常驻控制台入口", "Persistent console button");
+        EN.put("左下角 TGA 悬浮入口", "Bottom-left TGA floating button");
+        EN.put("开：左下角常驻 TGA 胶囊，点它打开面板（长按可临时收起）。\n关：不显示悬浮入口，用 /jmb 命令打开面板（原本方式）。",
+                "On: a TGA pill stays at the bottom-left; tap it to open the panel (long-press to hide temporarily).\nOff: no floating button; open the panel with the /jmb command (original way).");
+        EN.put("TGAS 控制台", "TGAS console");
+        EN.put("聊天页常驻一个「TGAS 控制台」小卡片，点它就能进面板，\n长按可临时收起。不再往聊天里留 /jmb 气泡。",
+                "Keep a small \"TGAS console\" card in the chat screen — tap to open the panel,\nlong-press to hide it for now. No more /jmb bubbles left in the chat.");
+        EN.put("发 /jmb 时播一段终端拦截动画，再进入控制台（约 1 秒）。\n只有裸 /jmb 播；/jmb xxx 直接执行。",
+                "Play a short terminal intercept animation when you send /jmb, then open the console (~1s).\nOnly a bare /jmb plays it; /jmb xxx runs immediately.");
+        EN.put("命令已拦截 · 建立本地通道", "Command intercepted · opening local link");
+        EN.put("通道就绪 · 正在进入控制台", "Link ready · entering console");
         // ── 手动撤销今日已签（2026-11-01）──
         EN.put("标记未签", "Mark as unsigned");
         EN.put("标记未签并暂停", "Mark unsigned & pause");
@@ -1685,5 +1720,112 @@ public final class Lang {
         EN.put("打开会话 ›", "Open chat ›");
         EN.put("打不开会话：{0}", "Cannot open chat: {0}");
         EN.put("没有这个 bot 的用户名，打不开会话", "No username for this bot — cannot open chat");
+        EN.put("结果未确认", "Result not confirmed");
+        EN.put("签到失败 · ", "Sign-in failed · ");
+        EN.put("没签上 · ", "Not signed · ");
+        EN.put("错误 {0}", "errors {0}");
+        EN.put("警告 {0}", "warnings {0}");
+        EN.put("业务 {0}", "business {0}");
+        EN.put(" · 运维 {0} · 诊断 {1}", " · ops {0} · debug {1}");
+        EN.put("长按一行复制", "long-press a line to copy");
+        EN.put("今天 {0}/{1} 个目标已签", "{0}/{1} targets signed today");
+        EN.put("最新在上 · 长按一行复制", "Newest on top · long-press a line to copy");
+        EN.put("签到明细从本次更新后开始逐条记录。\n想看启动/适配与调度细节，点左上角切到「详细」。", "Per-target sign records start accumulating from this update.\nFor startup / adaptation / scheduling details, switch to Detailed (top left).");
+        EN.put("今天还没有需要你关注的动态。\n想看调度细节，点左上角切到「详细」。", "Nothing needs your attention today.\nSwitch to Detailed (top left) to see scheduling internals.");
+        EN.put("刚检查过，稍后会再查一次", "Checked just now — it will check again shortly");
+        EN.put("开始检查 · {0}：目标 {1}，已签 {2}", "Checking · {0}: {1} targets, {2} signed");
+        EN.put("当前筛选下没有日志。\n试试把「通道」点到「全部」或把「范围」放宽。", "No logs match this filter.\nTry setting Channel to All or widening the Range.");
+        EN.put("现在不在签到时间，{0} 再签", "Outside the signing window — will sign at {0}");
+        EN.put("现在不在签到时间，稍后自动执行", "Outside the signing window — will run later automatically");
+        EN.put("现在没网，联网后会自动补签", "No network right now — will catch up once connected");
+        EN.put("这个账号按定时时刻表走", "This account follows the timed schedule");
+        EN.put("起点 ", "from ");
+        EN.put("本地记录", "local record");
+        EN.put("起点", "from");
+        EN.put("依据：{0}", "evidence: {0}");
+        EN.put("机器人回复命中「{0}」", "bot reply matched 「{0}」");
+        EN.put("「{0}」拿不到会话，稍后重试", "「{0}」 cannot open the chat — will retry");
+        EN.put("（第 {0}/{1} 次）", " (attempt {0}/{1})");
+        EN.put("「{0}」的回复看不懂，待处理", "「{0}」 replied something unrecognizable — needs attention");
+        EN.put("机器人的回复看不懂，待处理", "Bot reply unrecognizable — needs attention");
+        EN.put("「{0}」按钮已失效，稍后重试", "「{0}」 button expired — will retry");
+        EN.put("按钮已失效，稍后重试", "Button expired — will retry");
+        EN.put("「{0}」等待超时，稍后重试", "「{0}」 timed out — will retry");
+        EN.put("「{0}」机器人没回复，稍后重试", "「{0}」 no reply from bot — will retry");
+        EN.put("机器人没回复，稍后重试", "No reply from bot — will retry");
+        EN.put("「{0}」签到失败", "「{0}」 sign-in failed");
+        EN.put("这一行显示失败，可删除后重新添加", "This row failed to render — delete and re-add it");
+        EN.put("取不到这个 bot 的会话数据（已向服务器请求拉取，稍后自动重试）", "Cannot open this bot's chat data (server lookup requested — will retry automatically)");
+        EN.put("取不到这个 bot 的会话数据（本账号没有它的记录，且没有 @用户名 可用于自动拉取；请在本账号打开它发一条消息，之后会自动记住）", "Cannot open this bot's chat data (no local record and no @username for auto lookup — open it once in this account and it will be remembered)");
+        EN.put("「{0}」按钮已过期，正在用新按钮重试", "「{0}」 button expired — retrying with the latest button");
+        EN.put("按钮已过期，正在用新按钮重试", "Button expired — retrying with the latest button");
+        EN.put("「{0}」今天已重试 {1} 次仍无结论，最后一次", "「{0}」 retried {1} time(s) today with no verdict — last attempt");
+        EN.put("今天已重试多次仍无结论，最后一次", "Retried several times today with no verdict — last attempt");
+        EN.put("发现新的签到目标（待你确认）", "Found a new sign-in target (needs your confirmation)");
+        EN.put("发现新的签到目标", "Found a new sign-in target");
+        EN.put("最新在上，长按一行可复制", "Newest on top · long-press a line to copy");
+        EN.put("历史", "History");
+        EN.put(" · 历史 {0}", " · history {0}");
+
+        // 2026-12-31 日志模型 v2：通道 / 事件码 / 范围芯片文案
+        EN.put(" ｜ 错误 {0} · 警告 {1}", " | errors {0} · warnings {1}");
+        EN.put("业务", "Business");
+        EN.put("运维", "Ops");
+        EN.put("诊断", "Debug");
+        EN.put("业务 {0} · 运维 {1} · 诊断 {2}", "Business {0} · Ops {1} · Debug {2}");
+        EN.put("今天已放弃这个目标", "Gave up on this target for today");
+        EN.put("信息", "Info");
+        EN.put("先放进「待确认」，你确认后才生效", "Moved to Pending — takes effect after you confirm");
+        EN.put("学会了这个按钮，已加入签到目标", "Learned this button and added it as a target");
+        EN.put("已关闭诊断日志", "Diagnostic log turned off");
+        EN.put("已删除目标", "Target deleted");
+        EN.put("已发送每日摘要到收藏夹", "Daily digest sent to Saved Messages");
+        EN.put("已开启诊断日志：evt2 / 探针 / 钩子表会写入文件，排障完请关掉", "Diagnostic log on: evt2 / probes / hook table will be written to disk. Turn it off when done.");
+        EN.put("已排好今天的签到时刻", "Today's signing times are scheduled");
+        EN.put("已自动备份配置", "Config backed up automatically");
+        EN.put("成功", "OK");
+        EN.put("播放签到提示音", "Played the sign-in sound");
+        EN.put("新增签到目标", "New target added");
+        EN.put("有目标连续失败，已提醒你", "A target keeps failing — you were alerted");
+        EN.put("根据你发的文字学会了签到指令", "Learned the sign-in command from what you sent");
+        EN.put("检查到新版本", "New version available");
+        EN.put("模块已加载", "Module loaded");
+        EN.put("没成功，稍后自动重试", "Didn't succeed — will retry automatically");
+        EN.put("目标已暂停 / 冻结", "Target paused / frozen");
+        EN.put("自动判定已关闭，回复只记录", "Auto-verdict is off — replies are only recorded");
+        EN.put("范围：今天", "Range: today");
+        EN.put("范围：全部", "Range: all");
+        EN.put("范围：近 2 天", "Range: last 2 days");
+        EN.put("范围：近 3 天", "Range: last 3 days");
+        EN.put("补签：原定时刻已错过，稍后执行", "Make-up: planned time was missed, running shortly");
+        EN.put("警告", "Warning");
+        EN.put("诊断日志：关", "Diagnostic log: off");
+        EN.put("诊断日志：开", "Diagnostic log: on");
+        EN.put("调试", "Debug");
+        EN.put("这次跳过（今天已签或没到点）", "Skipped this time (already signed or not due yet)");
+        EN.put("通道：{0}", "Channel: {0}");
+        EN.put("通道：全部", "Channel: all");
+        EN.put("配置 / 日志已导出", "Config / log exported");
+        EN.put("配置已导入", "Config imported");
+        EN.put("错误", "Error");
+        EN.put("今天已签或没到点", "already signed or not due");
+        EN.put("稍后自动重试", "will retry automatically");
+        EN.put("已发送每日摘要到收藏夹", "Daily digest sent to Saved Messages");
+
+
+        // 2026-12-31 设置项审查：文案与实际行为对齐（见 docs/AUDIT-SETTINGS-20261231.md）
+        EN.put("0=把窗口按目标数均分，各自在本份内随机。\n设 N：本份内随机范围收窄到 N 分钟（只限制抖动幅度，不保证相邻目标间隔）。", "0 = split the window evenly by target count, each picks randomly inside its own slot.\nSet N: narrow each slot\'s random range to N minutes (limits jitter only; it does NOT guarantee spacing between targets).");
+        EN.put("「主菜单 / 返回 / 关闭」这类导航按钮不学：同时比对按钮文案与回调 data（有些 bot 只给 ub_back_menu 这类 data），只认确定的导航语义、不猜；关掉即「点什么学什么」", "\"Main menu / Back / Close\" style navigation buttons are skipped: both button text and callback data are matched (some bots only expose ub_back_menu-like data); only definite navigation is filtered, nothing is guessed. Turn off to learn whatever you tap.");
+        EN.put("【总开关】开着：按内置词表判断机器人回复是成功还是失败。\n关掉：上面「判不出结果时怎么办」档位和下面的「使用我的自定义词」都不生效，回复只记录、不判成败（目标需你自己确认）。", "[Master switch] On: built-in word lists decide success or failure.\nOff: both the \"when unsure\" mode above and \"use my custom words\" below stop working — replies are only recorded, never judged (you confirm targets yourself).");
+        EN.put("关掉后不再往「收藏夹」发每日摘要，也不再发「连续 3 天失败」的额外告警。\n它与上面的「签到结果通知」是串联关系：总开关关着时，这里开着也不发。", "Off: no more daily digest to your Saved Messages, and no extra \"3 days in a row failed\" alert.\nIt is chained to \"Sign-in result notification\" above: when that master switch is off, nothing is sent even if this is on.");
+        EN.put("只作用于每日摘要：今天所有目标都签完了才不发；\n有「未签 / 待确认 / 失败」都会照发（「失败」包含还没签的）。\n不影响「连续 3 天失败」告警。", "Affects the daily digest only: it is skipped just when every target signed today.\nAny \"unsigned / awaiting confirmation / failed\" still sends it (\"failed\" includes not yet signed).\nIt does not affect the \"3 days in a row failed\" alert.");
+        EN.put("外部通知（手动连通性测试）", "External alerts (manual connectivity test)");
+        EN.put("开（学按钮）：跳过导航过滤与内置启发式，但仍受「按钮学习需确认」「排除规则」「排除的 bot」约束。\n开（判结果）：只要机器人回复且「像是签到结果」就算成功，命中明确失败词（活动已结束 / 请先关注 / 未绑定 等）仍判失败。\n适合判定词千奇百怪的机器人。关：完全按下面的规则判定。", "On (learning): skips nav filtering and the built-in heuristics, but \"confirm before learning\", your exclusion rules and excluded bots still apply.\nOn (verdicts): any reply that looks like a sign-in result counts as success; explicit failure words (event ended / follow first / not linked) still fail.\nGood for bots with unusual wording. Off: judge strictly by the rules below.");
+        EN.put("开：只要今天还有没签的目标，打开 Telegram 就立刻签到一次，\n   不受时间窗口、目标固定时刻限制（即时模式）。\n关：回到定时/窗口逻辑（「定时签到」也关着时，任何时间上线仍会尝试签）。\n只想拉起 TG 就签、不想管定时/窗口的用户，开这个就行，\n「定时签到」可以关掉，二者互不影响。", "On: as long as something is still unsigned today, opening Telegram signs right away —\n   ignoring the window and per-target fixed times (instant mode).\nOff: back to the timer/window logic (if \"Timer\" is also off, any time online still triggers a try).\nIf you only want \"open Telegram and it signs\", leave this on;\n\"Timer\" can stay off — the two are independent.");
+        EN.put("开：点按钮后先进「待添加」，你确认了才成为签到目标。\n例外（开着也直接加入）：像签到的按钮、命中「必学规则」的、以及你勾过「以后都自动加入」的 bot。\n关：点什么学什么（旧行为）。", "On: a tapped button goes to \"pending\" first and only becomes a target after you confirm.\nExceptions (added directly even when on): buttons that look like sign-ins, rule hits from \"Always learn\", and bots you marked \"always add automatically\".\nOff: learn whatever you tap (old behavior).");
+        EN.put("当前版本不会自动推送：签到结果与每日摘要只进「收藏夹」。\n这里填的类型与地址只供下面的「发送测试消息」使用，\n用来验证你自己的 Webhook 通道是否可达。", "This version does not push automatically: results and digests only go to Saved Messages.\nThe type and URL here are used solely by \"Send test message\"\nso you can verify your own webhook endpoint is reachable.");
+        EN.put("点一下 bot 按钮就学成签到目标。默认还要过一道「按钮学习需确认」（见本区下方），像签到的按钮会直接加入。", "Tap a bot button and it becomes a target. By default it first passes \"confirm before learning\" (below), while sign-in-looking buttons are added directly.");
+        EN.put("这里说的「通知」= 往你自己的 Telegram「收藏夹」发一条每日摘要，\n本模块不弹系统通知、也不需要通知权限。\n它是总闸：关掉后下面的「收藏夹摘要」一起失效。", "\"Notification\" here means one daily digest sent to your own Telegram Saved Messages.\nThis module posts no system notifications and needs no notification permission.\nIt is the master switch: turning it off also disables \"Saved Messages digest\" below.");
+
     }
 }

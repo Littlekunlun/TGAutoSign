@@ -103,6 +103,25 @@ if [ "${TGAS_SKIP_TESTS:-0}" != 1 ] && [ -f "$TGAS_SRC/tools/tests/SignLogicTest
   rm -rf "$_tcls"
 fi
 
+# Data-safety tests use the real Android org.json implementation, test-only jar.
+echo "== 数据安全与导入事务回归 =="
+python3 "$TGAS_SRC/tools/check-audit-regressions.py"
+_json="${TGAS_TEST_JSON_JAR:-/usr/share/java/com.android.json.jar}"
+tgas_need "$_json" "test org.json jar (Debian libandroid-json-java or TGAS_TEST_JSON_JAR)"
+_dcls=$(mktemp -d)
+_dsrc="$SRC_J/io/github/wlmosv_png/tgautosign"
+javac -encoding UTF-8 -cp "$_json" -d "$_dcls" \
+ "$TGAS_SRC/tools/tests/stubs/android/content/SharedPreferences.java" \
+ "$_dsrc/update/ConfigImport.java" "$_dsrc/DataFiles.java" "$_dsrc/AccountKey.java" \
+ "$_dsrc/ProjectArtwork.java" "$TGAS_SRC/tools/tests/ProjectArtworkTest.java" \
+ "$_dsrc/RuleMatcher.java" "$TGAS_SRC/tools/tests/RuleMatcherTest.java" \
+ "$TGAS_SRC/tools/tests/ConfigImportTest.java" "$TGAS_SRC/tools/tests/DataFilesTest.java"
+java -cp "$_dcls:$_json" io.github.wlmosv_png.tgautosign.ConfigImportTest
+java -cp "$_dcls:$_json" io.github.wlmosv_png.tgautosign.DataFilesTest
+java -cp "$_dcls:$_json" io.github.wlmosv_png.tgautosign.RuleMatcherTest
+java -cp "$_dcls:$_json" io.github.wlmosv_png.tgautosign.ProjectArtworkTest
+rm -rf "$_dcls"
+
 # ── 判定链纯逻辑测试组（2026-11-12 接线）──
 # 为什么单列：这 9 个测试文件此前**从未被 build.sh 跑过**（含 StageTableTest 79 条、
 #   TriggerPolicyTest 174 条、VerdictEvidenceTest、DualChainDiffTest 两条判定链互斥基线）——
@@ -115,7 +134,8 @@ if [ "${TGAS_SKIP_JUDGESET:-0}" != 1 ]; then
   _gcls="${TMPDIR:-/tmp}/tgas-gcls-$$"
   rm -rf "$_gcls"; mkdir -p "$_gcls"
   _gsrc="$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign"
-  _gtests="AnnouncementLengthTest DualChainDiffTest MatchPositionTest ReplyMatchTest ReplyContextBindingTest StageTableTest TriggerPolicyTest VerdictEvidenceTest StateLeakTest"
+  python3 "$TGAS_SRC/tools/check-auto-retry-scope.py"
+  _gtests="AutoRetryIsolationTest AnnouncementLengthTest DualChainDiffTest MatchPositionTest ReplyMatchTest ReplyContextBindingTest StageTableTest TriggerPolicyTest VerdictEvidenceTest StateLeakTest"
   _gj=""
   for _t in $_gtests; do _gj="$_gj $TGAS_SRC/tools/tests/$_t.java"; done
   if javac -nowarn -encoding UTF-8 -d "$_gcls" \
@@ -148,7 +168,8 @@ if [ "${TGAS_SKIP_LOGROT:-0}" != 1 ]; then
   rm -rf "$_lcls"; mkdir -p "$_lcls"
   _lsrc="$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign"
   if javac -nowarn -encoding UTF-8 -d "$_lcls" \
-        "$_lsrc/LogRotation.java" "$_lsrc/Diag.java" \
+        "$_lsrc/LogRotation.java" "$_lsrc/Diag.java" "$_lsrc/DateUtils.java" \
+        "$_lsrc/LogPolicy.java" "$_lsrc/LogRec.java" "$_lsrc/Lang.java" \
         "$TGAS_SRC/tools/tests/LogRotationTest.java" 2>&1; then
     if ! java -cp "$_lcls" io.github.wlmosv_png.tgautosign.LogRotationTest; then
       rm -rf "$_lcls"
@@ -158,6 +179,33 @@ if [ "${TGAS_SKIP_LOGROT:-0}" != 1 ]; then
   else
     rm -rf "$_lcls"
     echo "FATAL: 日志落盘/轮转/保留测试组编译失败（临时跳过：TGAS_SKIP_LOGROT=1）" >&2; exit 1
+  fi
+fi
+
+# ── 日志模型 v2 测试组（2026-12-31 运行日志整改）──
+# 背景：v1 的级别被当成落盘开关 → 真机一天 12586 行里 10372 行「警告」、错误 1 行；
+#   诊断流水（evt2/probe）与业务日志共用一个文件与配额；页面/导出/诊断包三套行数上限。
+# 本组覆盖：行格式往返、v1 真机样本解析、通道落盘矩阵、聚合计数、环形缓冲、
+#   分通道文件命名与轮转保留、磁盘尾部读取与时间过滤、事件码话术表。
+# 跳过：TGAS_SKIP_LOGV2=1
+if [ "${TGAS_SKIP_LOGV2:-0}" != 1 ]; then
+  echo "== 日志模型 v2 测试组 =="
+  _vcls="${TMPDIR:-/tmp}/tgas-vcls-$$"
+  rm -rf "$_vcls"; mkdir -p "$_vcls"
+  _vsrc="$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign"
+  if javac -nowarn -encoding UTF-8 -d "$_vcls" \
+        "$_vsrc/LogRec.java" "$_vsrc/LogPolicy.java" "$_vsrc/LogStore.java" \
+        "$_vsrc/LogRotation.java" "$_vsrc/LogSay.java" "$_vsrc/Lang.java" \
+        "$_vsrc/DateUtils.java" "$_vsrc/Diag.java" \
+        "$TGAS_SRC/tools/tests/LogV2Test.java" 2>&1; then
+    if ! java -cp "$_vcls" io.github.wlmosv_png.tgautosign.LogV2Test; then
+      rm -rf "$_vcls"
+      echo "FATAL: 日志模型 v2 测试失败（临时跳过：TGAS_SKIP_LOGV2=1）" >&2; exit 1
+    fi
+    rm -rf "$_vcls"
+  else
+    rm -rf "$_vcls"
+    echo "FATAL: 日志模型 v2 测试编译失败（临时跳过：TGAS_SKIP_LOGV2=1）" >&2; exit 1
   fi
 fi
 
@@ -172,7 +220,10 @@ if [ "${TGAS_SKIP_BATCH:-0}" != 1 ]; then
   _bsrc="$TGAS_SRC/app/src/main/java/io/github/wlmosv_png/tgautosign"
   if javac -nowarn -encoding UTF-8 -d "$_bcls" \
         "$_bsrc/BatchSend.java" "$_bsrc/BatchTask.java" \
-        "$TGAS_SRC/tools/tests/BatchSendTest.java" 2>&1; then
+        "$TGAS_SRC/tools/tests/BatchSendTest.java" "$TGAS_SRC/tools/tests/BatchRecoveryTest.java" 2>&1; then
+    if ! java -cp "$_bcls" io.github.wlmosv_png.tgautosign.BatchRecoveryTest; then
+      rm -rf "$_bcls"; echo "FATAL: batch recovery regression failed" >&2; exit 1
+    fi
     if ! java -cp "$_bcls" io.github.wlmosv_png.tgautosign.BatchSendTest; then
       rm -rf "$_bcls"
       echo "FATAL: 批量群发纯逻辑测试组失败（临时跳过：TGAS_SKIP_BATCH=1）" >&2; exit 1
@@ -357,6 +408,7 @@ if [ "${TGAS_SKIP_WIRESET:-0}" != 1 ]; then
         -cp "$TGAS_SRC/tools/tests/stubs:$TGAS_ANDROID_JAR" \
         "$TGAS_SRC"/tools/tests/stubs/android/content/*.java \
         "$TGAS_SRC/tools/tests/persist/FileSharedPreferences.java" \
+        "$TGAS_SRC/tools/tests/persist/PersistTest.java" \
         "$_wsrc/SignLogic.java" "$_wsrc/Keys.java" "$_wsrc/PrefsStore.java" \
         "$_wsrc/SignStateStore.java" "$_wsrc/SoundGate.java" "$_wsrc/Diag.java" \
         "$_wsrc/DateUtils.java" "$_wsrc/PickEntry.java" \
@@ -368,6 +420,9 @@ if [ "${TGAS_SKIP_WIRESET:-0}" != 1 ]; then
         "$TGAS_SRC/tools/tests/ScopedWireTest.java" \
         "$TGAS_SRC/tools/tests/JudgeOnGateTest.java" 2>&1; then
     _wfail=0
+    _pdir=$(mktemp -d)
+    java -cp "$_wcls:$TGAS_SRC/tools/tests/stubs" io.github.wlmosv_png.tgautosign.persist.PersistTest "$_pdir" || _wfail=1
+    rm -rf "$_pdir"
     for _t in UnkPoolSourcesTest LearnFlowTest SavedMsgPolicyTest ScopedWireTest JudgeOnGateTest; do
       java -cp "$_wcls:$TGAS_SRC/tools/tests/stubs" io.github.wlmosv_png.tgautosign.$_t || _wfail=1
     done
@@ -592,6 +647,9 @@ if not m:
     print("  FATAL: %s 里没有更新日志段" % path); sys.exit(1)
 end = m.end() + re.search(r"^##\s", s[m.end():], re.M).start()
 cur = s[m.start():end].rstrip("\n")
+# A folded generated section preserves the compact landing page.
+if cur.endswith("</details>"):
+    cur = cur[:-len("</details>")].rstrip("\n")
 if cur != new:
     print("  FATAL: %s 的更新日志段与 CHANGELOG 不一致" % path)
     print("         跑: python3 tools/gen-readme-changelog.py [--lang en] 并替换该段")

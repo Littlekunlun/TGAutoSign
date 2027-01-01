@@ -25,6 +25,8 @@ public final class BatchSend {
     public static final int ST_QUEUED = 0;
     public static final int ST_SENT   = 1;
     public static final int ST_FAILED = 2;
+    public static final int ST_UNKNOWN = 3;
+    public static final int ST_CANCELLED = 4;
 
     /** 群发节奏：每条之间的基础间隔（毫秒）。 */
     public static final long GAP_MIN_MS = 3000L;
@@ -98,6 +100,17 @@ public final class BatchSend {
         return GAP_MIN_MS * idx + (long) (Math.random() * GAP_JITTER_MS);
     }
 
+    /** Relative sleep between consecutive dispatches. Never sleep an absolute offset repeatedly. */
+    public static long stepDelayFor(int index) {
+        if (index <= 0) return 0L;
+        return GAP_MIN_MS + (long) (Math.random() * GAP_JITTER_MS);
+    }
+
+    /** A queued recipient must still identify the same private peer at actual send time. */
+    public static boolean recipientStillMatches(long selectedDid, long currentDid, boolean chat) {
+        return selectedDid > 0L && selectedDid == currentDid && !chat;
+    }
+
     /** 估算整批耗时（秒），用于确认框里给用户一个预期。 */
     public static long estimateSeconds(int n) {
         if (n <= 1) return 0L;
@@ -137,6 +150,8 @@ public final class BatchSend {
         switch (st) {
             case ST_SENT: return "已发送";
             case ST_FAILED: return "失败";
+            case ST_UNKNOWN: return "结果未知";
+            case ST_CANCELLED: return "已取消";
             default: return "排队中";
         }
     }

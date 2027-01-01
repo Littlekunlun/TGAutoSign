@@ -59,6 +59,8 @@ public final class Keys {
     /** 今日已发出的乐观标记（与 last 分离，见 SignLogic）。 */
     public static String opt(String p, String id)       { return p + "opt_" + id; }
     public static String retry(String p, String id)     { return p + "retry_" + id; }
+    public static String serverWait(String p, String id) { return p + "server_wait_" + id; }
+    public static String progress(String p, String id) { return p + "progress_wait_" + id; }
     public static String retryAt(String p, String id)   { return p + "retry_at_" + id; }
     public static String retryDay(String p, String id)  { return p + "retry_day_" + id; }
     public static String snooze(String p, String id)    { return p + "snooze_" + id; }
@@ -90,6 +92,15 @@ public final class Keys {
      * 两者混用会让归类被覆盖成"2026-09-28|用户点了重试"，解析失败 → 归类丢失。
      */
     public static String pendingResult(String p, String id){ return p + "pendcfm_result_" + id; }
+    /**
+     * 「用户今天明确点了忽略今天」的日戳（yyyy-MM-dd）。
+     *
+     * 为什么需要独立键：忽略今天会清 pendcfm_、写 retry_=上限，
+     * 但 result_（如 replied_unknown）与证据还在 —— 只靠这些键，roundProblemsOf
+     * 仍会把它算成「判不出 → 需要处理」，用户处理完聚合条还挂着（实测反馈
+     * 「待处理处理完了还提示待处理」）。本键只表达一件事：今天别再把它算进待处理。
+     */
+    public static String ignoredToday(String p, String id){ return p + "ignored_today_" + id; }
     public static String sentAt(String p, String id)    { return p + "sent_at_" + id; }
     /** 实际签到成功的时刻（毫秒）。只在 markSigned 首次写入时落库，天然按天覆盖。 */
     public static String signedAt(String p, String id)  { return p + "signed_at_" + id; }
@@ -127,6 +138,8 @@ public final class Keys {
     /** 归档：最后一个有证据的轮次（不随重试删除，供回溯）。 */
     public static String evRoundArchived(String p, String id) { return p + "ev_round_" + id; }
     /** result_ 所属轮次：旧轮结论不得作用于新轮。 */
+    public static String result(String p, String id) { return p + "result_" + id; }
+    public static String resultDay(String p, String id) { return p + "result_day_" + id; }
     public static String resultRound(String p, String id)     { return p + "result_round_" + id; }
     /** 今天观察链路是否健康（锚点 A\/B 至少收到过一批事件），值 = 日期。 */
     public static String chainOk()                      { return "chain_ok"; }
@@ -204,9 +217,9 @@ public final class Keys {
      */
     public static final String[] ENTRY_HEADS = {
             "learned_", "kind_", "did_", "data_", "hash_", "msg_id_",
-            "pre_", "loc_", "last_", "opt_", "retry_", "retry_at_", "retry_day_", "sent_at_", "answered_", "send_n_",
-            "signed_at_", "miss_at_",
-            "frozen_", "snooze_", "pendcfm_", "pendcfm_day_", "pendcfm_note_", "pendcfm_result_", "title_",
+            "pre_", "loc_", "last_", "opt_", "retry_", "server_wait_", "progress_wait_", "retry_at_", "retry_day_", "sent_at_", "answered_", "send_n_",
+            "signed_at_", "miss_at_", "result_", "result_day_", "result_round_",
+            "frozen_", "snooze_", "pendcfm_", "pendcfm_day_", "pendcfm_note_", "pendcfm_result_", "title_", "ignored_today_",
             "fail_streak_", "fail_laststamp_", "fail_alert_", "fail_date_",
             "fails_today_", "fails_day_", "permfail_",
             "panelstale_", "panelstale_day_", "silent_", "silent_day_", "peerkind_"
@@ -233,12 +246,12 @@ public final class Keys {
             //   → 新目标一创建就被闸判「今日重试已用尽」，当天怎么点都不发。
             //
             // 新增键时：**按长度插入到正确位置**，并跑 check-orphan-prefix.py。
-            "fail_laststamp_", "panelstale_day_", "pendcfm_result_", "pendcfm_note_",
-            "result_round_", "fail_streak_", "fails_today_", "pendcfm_day_", "fail_alert_",
-            "panelstale_", "pendcfm_at_", "silent_day_", "fail_date_", "fails_day_", "retry_day_", "round_day_",
+            "fail_laststamp_", "panelstale_day_", "pendcfm_result_", "ignored_today_", "progress_wait_", "pendcfm_note_",
+            "result_round_", "server_wait_", "fail_streak_", "fails_today_", "pendcfm_day_", "fail_alert_",
+            "result_day_", "panelstale_", "pendcfm_at_", "silent_day_", "fail_date_", "fails_day_", "retry_day_", "round_day_",
             "signed_at_", "answered_", "ev_grade_", "ev_round_", "peerkind_", "permfail_",
             "retry_at_", "learned_", "miss_at_", "pendcfm_", "sent_at_", "sign_at_", "frozen_",
-            "msg_id_", "send_n_", "silent_", "snooze_", "nr_ok_", "retry_", "round_", "title_",
+            "result_", "msg_id_", "send_n_", "silent_", "snooze_", "nr_ok_", "retry_", "round_", "title_",
             "data_", "hash_", "kind_", "did_", "loc_", "opt_", "pre_"
 
     };

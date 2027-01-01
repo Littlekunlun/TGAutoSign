@@ -1,179 +1,177 @@
 <div align="center">
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/wlmosv-png/TGAutoSign@master/docs/banner-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="https://cdn.jsdelivr.net/gh/wlmosv-png/TGAutoSign@master/docs/banner-light.svg">
-    <img src="https://cdn.jsdelivr.net/gh/wlmosv-png/TGAutoSign@master/docs/banner-light.svg" alt="TGAutoSign" width="100%">
-  </picture>
+  <a href="https://github.com/wlmosv-png/TGAutoSign/releases/download/176-1.7.6/TGAutoSign-v11-showcase.mp4"><img src="https://raw.githubusercontent.com/wlmosv-png/TGAutoSign/master/docs/assets/showcase-v11-cover.jpg" alt="Watch the 60-second showcase · 1080p / 60 FPS / sound" width="100%"></a>
 </p>
 
-<p align="center"><a href="https://github.com/wlmosv-png/TGAutoSign/blob/master/README.md">中文</a> · <b>English</b></p>
+<p align="center"><a href="https://github.com/wlmosv-png/TGAutoSign/releases/download/176-1.7.6/TGAutoSign-v11-showcase.mp4">Watch the 60-second showcase · 1080p / 60 FPS / sound</a></p>
 
-**Tap once. Signed every day.**
+</div>
 
-Tap the bot's check-in button in Telegram once — then never think about it again.
-The control panel lives inside Telegram: send `/jmb` in any chat.
+<div align="center">
 
-[![Latest Release](https://img.shields.io/github/v/release/Xposed-Modules-Repo/io.github.wlmosv_png.tgautosign?label=release&color=2b7a5b)](https://github.com/Xposed-Modules-Repo/io.github.wlmosv_png.tgautosign/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Xposed-Modules-Repo/io.github.wlmosv_png.tgautosign/total?label=downloads&color=2b7a5b)](https://github.com/Xposed-Modules-Repo/io.github.wlmosv_png.tgautosign/releases/latest)
-[![API](https://img.shields.io/badge/libxposed-API%20102-2b7a5b?labelColor=16181d)](https://github.com/LSPosed/LSPlant)
-[![License](https://img.shields.io/badge/license-GPLv3-2b7a5b?labelColor=16181d)](https://github.com/wlmosv-png/TGAutoSign/blob/master/LICENSE)
-[![Telegram Group](https://img.shields.io/badge/Telegram-Join%20Group-2b7a5b?labelColor=16181d&logo=telegram&logoColor=white)](https://t.me/+V2Oyu8pSubs4ZjE0)
-
-**[Download the latest APK](https://github.com/Xposed-Modules-Repo/io.github.wlmosv_png.tgautosign/releases/latest)** · [Source repo](https://github.com/wlmosv-png/TGAutoSign)
-
-<sub>Download only from these two sources. For repacked builds elsewhere, compare the fingerprint below.</sub> · [Changelog](https://github.com/wlmosv-png/TGAutoSign/blob/master/CHANGELOG.md)
-
-by **wlmosv** · if it's useful, [star the source repo](https://github.com/wlmosv-png/TGAutoSign)
-
-<sub>[Full FAQ](docs/FAQ.md) · [Architecture](docs/ARCHITECTURE.md) · [Building](docs/BUILDING.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)</sub>
+<h1>TGAutoSign</h1>
+<p><a href="https://github.com/wlmosv-png/TGAutoSign/blob/master/README.md">中文</a> · <b>English</b></p>
+<h3>Learn once. Let it handle the routine.</h3>
+<p>Learn a button · Schedule each target · Confirm the reply</p>
+<p><a href="https://github.com/Xposed-Modules-Repo/io.github.wlmosv_png.tgautosign/releases/latest"><img src="https://img.shields.io/github/v/release/Xposed-Modules-Repo/io.github.wlmosv_png.tgautosign?label=release&labelColor=18232d&color=3b877e&style=flat" alt="Release"></a>
+<a href="https://github.com/Xposed-Modules-Repo/io.github.wlmosv_png.tgautosign/releases"><img src="https://img.shields.io/github/downloads/Xposed-Modules-Repo/io.github.wlmosv_png.tgautosign/total?label=downloads&labelColor=18232d&color=3b877e&style=flat" alt="Downloads"></a>
+<a href="https://github.com/wlmosv-png/TGAutoSign/stargazers"><img src="https://img.shields.io/github/stars/wlmosv-png/TGAutoSign?label=Stars&labelColor=18232d&color=3b877e&style=flat" alt="Stars"></a>
+<a href="https://github.com/libxposed/api"><img src="https://img.shields.io/badge/libxposed-API%20102%2B?label=libxposed&labelColor=18232d&color=3b877e&style=flat" alt="API"></a>
+<a href="https://github.com/wlmosv-png/TGAutoSign/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-GPLv3?label=license&labelColor=18232d&color=3b877e&style=flat" alt="License"></a>
+<a href="https://t.me/+V2Oyu8pSubs4ZjE0"><img src="https://img.shields.io/badge/Telegram-Community?logo=telegram&labelColor=18232d&color=3b877e&style=flat" alt="Community"></a></p>
+<p><a href="https://github.com/Xposed-Modules-Repo/io.github.wlmosv_png.tgautosign/releases/latest"><b>Download APK</b></a> &nbsp; · &nbsp; <a href="https://github.com/wlmosv-png/TGAutoSign/blob/master/CHANGELOG.md"><b>Changelog</b></a> &nbsp; · &nbsp; <a href="https://github.com/wlmosv-png/TGAutoSign/blob/master/docs/FAQ.md"><b>FAQ</b></a> &nbsp; · &nbsp; <a href="https://github.com/wlmosv-png/TGAutoSign"><b>Source</b></a></p>
+<p>Inside Telegram. Managed with <code>/jmb</code>.</p>
+<sub>by wlmosv · Android 8.0+ · Root · libxposed API 102+</sub>
 
 </div>
 
 ---
 
-### Local by design
+## Start here
 
-<sub>No account credentials, no official API, no data leaving your device.</sub>
-
-- The **only outbound call** is an update check every 12 hours — it can be disabled, and it carries no sign-in data
-- Targets and signed-state live in Telegram's local storage; they **never leave the device**
-- The module requests **no** storage, notification or install permissions; all automation happens on-device, with no relay server
-
-
-<details>
-<summary><b>Verify the build</b></summary>
-
-<br>
-
-Official signing certificate
-
-```
-SHA-256  AF:55:24:CD:55:4A:E6:ED:E3:EC:27:47:C7:BE:D1:59
-         B0:9B:C4:F6:A4:32:44:A6:8B:46:22:E9:46:32:25:C8
-SHA-1    58:A2:B4:D3:F2:83:9A:92:7A:D4:0C:23:51:FE:43:AB:6F:D3:FB:C3
-```
-
-Check it yourself
-
-```sh
-keytool -printcert -jarfile TGAutoSign-*.apk   # compare against the fingerprint above
-sha256sum TGAutoSign-*.apk                     # compare against sha256sum.txt in the release
-```
-
-Exactly one class opens a connection — `update/UpdateChecker.java` — so you can audit it.
-The fingerprint corresponds to the release key in use since September 2026; any key rotation will be announced in the release notes.
-
-> ⚠️ **Risk notice** — any Telegram automation carries some risk of account restriction. This module uses client-side check-ins, randomised slots and backoff, and is deliberately gentle, but **makes no zero-risk claim**.
-
-</details>
-
----
-
-## Screenshots
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/wlmosv-png/TGAutoSign@master/docs/hero-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://cdn.jsdelivr.net/gh/wlmosv-png/TGAutoSign@master/docs/hero-light.png">
-    <img src="https://cdn.jsdelivr.net/gh/wlmosv-png/TGAutoSign@master/docs/hero-light.png" alt="TGAutoSign UI overview" width="100%">
-  </picture>
-</p>
-
-**Main panel** · **Targets** — exported by the module's own `/jmb shots`, not captured by hand; target names are replaced with placeholders.
-
-**English UI** — built in on English devices, no setup required
-
-Each page shown in dark / light
-
-| Main panel · Dark | Main panel · Light |
-| --- | --- |
-| ![Main panel·Dark](https://cdn.jsdelivr.net/gh/wlmosv-png/TGAutoSign@master/docs/assets/shot-main-dark.png) | ![Main panel·Light](https://cdn.jsdelivr.net/gh/wlmosv-png/TGAutoSign@master/docs/assets/shot-main-light.png) |
-
-| Targets · Dark | Targets · Light |
-| --- | --- |
-| ![Targets·Dark](https://cdn.jsdelivr.net/gh/wlmosv-png/TGAutoSign@master/docs/assets/shot-targets-dark.png) | ![Targets·Light](https://cdn.jsdelivr.net/gh/wlmosv-png/TGAutoSign@master/docs/assets/shot-targets-light.png) |
-
-| Settings · Dark | Settings · Light |
-| --- | --- |
-| ![Settings·Dark](https://cdn.jsdelivr.net/gh/wlmosv-png/TGAutoSign@master/docs/assets/shot-settings-dark.png) | ![Settings·Light](https://cdn.jsdelivr.net/gh/wlmosv-png/TGAutoSign@master/docs/assets/shot-settings-light.png) |
+1. Install the official APK, enable the module and select your actual Telegram client in the framework's **scope**.
+2. Fully stop and reopen Telegram. Send `/jmb` in a chat to open the control panel.
+3. Perform one manual check-in. Depending on learning/confirmation settings, review the captured candidate in **Pending adds** and select the matching button, or allow a matching target to be added directly. Web/game links are not callback check-in buttons.
+4. Check the target list, configure the account's time window or a target's fixed time, and enable the automation you want. Adding a target is not proof that an automatic check-in has succeeded.
 
 ## What it does
 
-- **Tap once, it learns** — tap the bot's check-in button once and it replays daily, automatically. It keeps up even when the button's callback data changes.
-- **Text commands too** — set a bot ID plus a command (e.g. `/checkin`) and it sends on schedule.
-- **Group & channel check-ins** — group IDs are supported; replies are read from group messages.
-- **Your schedule** — signing window · per-target random slots · minimum spacing · make-up deadline (23:00 by default) · pause a target for a week.
-- **Rate-limit friendly** — on failure it backs off 5m → 15m → 45m → 2h → 4h, waits out `FLOOD_WAIT` exactly as the server asks, and catches up when the network returns.
-- **Block what you don't want** — keyword / regex rules (matched against bot replies and button labels) · block a whole bot · freeze a single target. Network-learned hits wait for your confirmation.
-- **Multi-account, fully isolated** — targets and signed-state are kept per account; targets can be copied across accounts.
-- **Daily summary** — one message a day to your own Saved Messages (no system notifications); an extra alert after 3 consecutive failing days.
-- **Cross-client sync** — the official client and third-party clients share targets and signed state.
-- **Bilingual UI** — English out of the box on English devices; switchable in Settings.
-- **Local by design** — no server, no telemetry; the update check is the only outbound call and can be disabled.
+| Capability | Current behavior |
+| --- | --- |
+| Button learning | Capture a manual check-in, confirm pending candidates or add directly according to settings. Track the latest bot panel instead of blindly reusing stale button data. |
+| Multiple action types | Callback buttons, text commands, group/channel targets and six Telegram media-emoji types: dice, darts, bowling, football, slot machine and basketball. |
+| Two scheduling levels | Account-level window with per-target slots/spacing, plus fixed times for individual targets. Automatic retries also respect target fixed times; one future target does not delay all other eligible targets. |
+| Reply-based results | Sending is not success. Reliable reply association plus valid completion evidence determines the result; acknowledgments such as “processing” remain unconfirmed. Failure and non-result filters still apply. |
+| Recovery and limits | Network recovery and enabled startup checks can trigger eligible work. Pending-confirmation targets may retry after 20 minutes, subject to send/retry limits, backoff and other gates. Already-signed targets are skipped. |
+| Ordered sends | Actual sends claim slots at least 1.5 seconds apart, including after a process freeze. This is a minimum interval, not a promised throughput. Server rate limits still apply. |
+| Account isolation | Targets, settings and signed-state are per account. Copy target definitions to another account without copying today's signed result. |
+| Target controls | Keyword/regex filtering, bot exclusion, target freeze/pause, manual retry and corrections; open a target's chat from the list. |
+| Batch text | Queue the same text for configured targets of the current account, with cancellation and settlement. Not a broadcast to all chats or contacts. |
+| Daily visibility | Saved Messages summaries, calendar/statistics, startup status, optional success sound, logs, rule testing and self-diagnostics. |
+| Personalization and data | Eight palettes, light/dark appearance, Chinese/English UI, configuration export/import and automatic backups. Cross-client state exchange needs the corresponding root-side merge setup; it is not built-in cloud sync. |
 
----
+## What changed in 1.7.6
 
-## Supported clients
+- Batch text and direct target-chat navigation.
+- Pending-confirmation cooldown release and a dedicated automatic-retry path, while retaining limits and backoff.
+- Fixed-time checks at target level, corrected account attribution, duplicate suppression and ordered sends after process freeze.
+- Version 1.7.5 introduced reply-context-aware result recognition. Neither update means every bot reply is guaranteed to be recognized.
 
-The module matches by host package first, then falls back to flag-class capability — it only injects on a match.
+[Read release details](https://github.com/wlmosv-png/TGAutoSign/releases/tag/176-1.7.6) · [Complete version history](https://github.com/wlmosv-png/TGAutoSign/blob/master/CHANGELOG.md)
 
-<sub>**Requires** root + LSPosed (libxposed **API 102** or newer — see LSPosed Manager → Settings → About). **Not supported**: non-root devices, Telegram X, standalone server deployment.</sub>
+## Screenshots
 
-| Client | Package | Status |
-| --- | --- | --- |
-| Telegram (Play / default) | `org.telegram.messenger` | ✅ **tested on 13.3.1**; auto-adapts |
-| Telegram (direct APK) | `org.telegram.messenger.web` | ✅ **tested on 13.4.0**; auto-adapts |
-| Nagram (NextAlone) | `xyz.nextalone.nagram` | ✅ tested on 12.10.3 |
-| Nagram XF | `fork.risin42.nagramx` | ✅ tested |
-| ExteraLess (ExteraGram fork) | `com.exteraless.app` | ✅ tested on 12.10.5 |
-| Mercurygram | `it.belloworld.mercurygram` | ✅ tested on 12.10.3.1 |
-| Turrit | `org.telegram.group` | ✅ tested on 1.9.0.4.2 |
-| Nnngram (NextAlone) | `xyz.nextalone.nnngram` | ✅ tested on 12.10.6 |
-| AyuGram | `com.radolyn.ayugram` | ✅ tested |
-| Nagram / NagramX / NagramNX | `nu.gpu.nagram` etc. | ✅ tested |
-| Other Telegram-Android forks | any | injects if flag classes are intact |
-| Telegram X | — | ❌ not injected (different core) |
+Previously exported module screenshots (`/jmb shots`), with placeholder target names. They were not recaptured against the current release in this refresh; menu details may differ. The video above is an animated illustration.
 
-**Version adaptation** — Telegram reshuffles internal class names every major release, and different channels (Play / direct) of the same version use different names. The module **resolves the host itself at runtime** (parsing the APK's dex by structural fingerprint), caches the result locally, and skips rescanning on the next launch — **no module update needed after a Telegram update**. If resolution fails it explicitly reports "host not supported" and keeps only `/jmb` commands and button learning — it never reports a fake success. See [Architecture](docs/ARCHITECTURE.md).
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/wlmosv-png/TGAutoSign/master/docs/assets/overview-dark-v11.jpg">
+    <img src="https://raw.githubusercontent.com/wlmosv-png/TGAutoSign/master/docs/assets/overview-light-v11.jpg" alt="TGAutoSign overview: main panel, targets, settings" width="100%">
+  </picture>
+</p>
 
-Verified on Telegram **12.10.x / 13.0.x / 13.1.x / 13.2.x / 13.3.x**.
+<details>
+<summary>Expand original screenshots · dark / light</summary>
 
-> ⚠️ **Scope**: LSPosed only enables the official client by default. If you use a third-party client, tick **that client** in the module's scope as well.
 
----
+### Main panel
 
-## 30-second setup
+| Dark | Light |
+| --- | --- |
+| <img src="https://raw.githubusercontent.com/wlmosv-png/TGAutoSign/master/docs/assets/shot-main-dark.png" alt="Main panel dark" width="360"> | <img src="https://raw.githubusercontent.com/wlmosv-png/TGAutoSign/master/docs/assets/shot-main-light.png" alt="Main panel light" width="360"> |
 
-1. Install the APK → **LSPosed** → **Modules** → enable **TGAutoSign**
-2. Tick your Telegram client under **Scope**
-3. Fully stop Telegram, then reopen it
-4. Send `/jmb` in any chat → go to the bot chat and **tap its check-in button once**
+### Targets
 
-> Done — it signs daily from then on. Send `/jmb` anytime to check status or change settings.
+| Dark | Light |
+| --- | --- |
+| <img src="https://raw.githubusercontent.com/wlmosv-png/TGAutoSign/master/docs/assets/shot-targets-dark.png" alt="Targets dark" width="360"> | <img src="https://raw.githubusercontent.com/wlmosv-png/TGAutoSign/master/docs/assets/shot-targets-light.png" alt="Targets light" width="360"> |
 
----
+### Settings
+
+| Dark | Light |
+| --- | --- |
+| <img src="https://raw.githubusercontent.com/wlmosv-png/TGAutoSign/master/docs/assets/shot-settings-dark.png" alt="Settings dark" width="360"> | <img src="https://raw.githubusercontent.com/wlmosv-png/TGAutoSign/master/docs/assets/shot-settings-light.png" alt="Settings light" width="360"> |
+
+</details>
+
+## Compatibility and limits
+
+<details>
+<summary>Compatibility details & supported clients</summary>
+
+**Release verification:** the 1.7.6 changelog records **Telegram 13.4.6 (74211)**. Earlier releases record 13.3.1/13.4.0 and several forks. Historical tests are not fresh validation of every current client build.
+
+| Client family | Scope / qualification |
+| --- | --- |
+| Official Telegram | `org.telegram.messenger`, `org.telegram.messenger.web`; scope must match the installed package. |
+| Previously tested forks | Nagram, Nagram XF, ExteraLess, Mercurygram, Turrit, Nnngram, AyuGram and NagramNX variants; support depends on the actual build's structure. |
+| Other Android forks | May work if compatible host structures are present; not guaranteed. |
+| Telegram X / non-root / server hosting | Not supported. |
+
+Host updates can trigger background structural resolution and local caching. **This reduces version-map dependence, not a promise of all future-version compatibility.** Resolution failure must be checked in self-diagnostics; keep logs for an issue. See [architecture](https://github.com/wlmosv-png/TGAutoSign/blob/master/docs/ARCHITECTURE.md).
+
+</details>
+
+## Privacy, networking and backups
+
+<details>
+<summary>Privacy, networking & backups</summary>
+
+- No separate login code, account password or Telegram API credentials are requested. The module executes through the host client and inherits that process's capabilities; it is not technically unable to see messages.
+- Check-in configuration and state are stored locally. Telegram actions still use Telegram's network. Update checks can be disabled; downloading an update also connects to the release host.
+- **Optional external alerts** support ntfy / Bark / Webhook. If configured and used, notification text is sent to your endpoint. “The update check is the only network request” is not an accurate blanket claim.
+- Exports, backups, root-side sync files and exported logs can contain sensitive target information or reply excerpts. Review before sharing; back up before clearing Telegram data or uninstalling it.
+- Respect Telegram and bot/group rules. Automation is **not zero-risk**, and background execution depends on the host process and Android power management.
+
+[Privacy details](https://github.com/wlmosv-png/TGAutoSign/blob/master/PRIVACY.md) · [Security and official signing fingerprint](https://github.com/wlmosv-png/TGAutoSign/blob/master/SECURITY.md)
+
+</details>
 
 ## FAQ
 
-**Q: Nothing happens after installing, `/jmb` doesn't open**
-Is the module enabled in LSPosed? Is the scope ticked? **Fully stop Telegram** and reopen it (not just pressing Home).
+<details>
+<summary>Troubleshooting & common questions</summary>
 
-**Q: Check-in isn't working / status stuck at "unconfirmed"**
-Run `/jmb → Self-check`. If all anchors are green, the module is fine — the issue is the bot's reply wording.
+**No panel?** Check framework support, module enablement and the actual client's scope, then fully restart Telegram.
 
-**Q: It says "reply not recognized, add a keyword"**
-The bot replied but the wording isn't in the word list. Check `/jmb → Unrecognized replies`, then add one under `Settings → Verdict keywords`.
+**Tapped a button but no target?** Check Pending adds, learning switches, match rules and exclusions. A candidate can require confirmation.
 
-**Q: I set 12:00, why did it sign at another time?**
-The schedule isn't the only trigger. Opening Telegram, network recovery, and entering the window all trigger it. As long as today is unsigned, any trigger will do it.
+**Green anchors but no result?** Healthy hooks alone do not prove correct account attribution, successful sending or a valid bot reply. Check the target's status, current-round evidence and logs; inspect Unrecognized replies before adding precise rules.
 
-**[Full FAQ →](docs/FAQ.md)** · [Architecture →](docs/ARCHITECTURE.md) · [Building →](docs/BUILDING.md) · [Privacy →](PRIVACY.md) · [Security →](SECURITY.md) · [Contributing →](CONTRIBUTING.md)
+**Why did it sign at a different time?** Separate the account window from an individual fixed time. Opening Telegram, recovery and retries are triggers, not blanket exemptions from target gates. Manual operations are distinct from automatic retries.
 
----
+**Does turning off the timer stop everything?** No. Startup/recovery checks may remain active. Pause/freeze or disable the relevant targets/accounts and review other automatic triggers.
+
+**Cross-client sync not working?** Installing two clients alone does not configure file merging; check the root-side bridge. Export/import is a separate migration path.
+
+[Full FAQ](https://github.com/wlmosv-png/TGAutoSign/blob/master/docs/FAQ.md) · [Build instructions](https://github.com/wlmosv-png/TGAutoSign/blob/master/docs/BUILDING.md) · [Contributing](https://github.com/wlmosv-png/TGAutoSign/blob/master/CONTRIBUTING.md)
+
+</details>
+
+## Download and verify
+
+Use [official releases](https://github.com/Xposed-Modules-Repo/io.github.wlmosv_png.tgautosign/releases/latest) or the [source repository's releases](https://github.com/wlmosv-png/TGAutoSign/releases). Compare the APK checksum with that release's `sha256sum.txt` and the signing certificate with [SECURITY.md](https://github.com/wlmosv-png/TGAutoSign/blob/master/SECURITY.md); an APK checksum and a signing-certificate fingerprint are different values.
+
+```sh
+sha256sum TGAutoSign-*.apk
+apksigner verify --print-certs TGAutoSign-*.apk
+```
+
+<details>
+<summary>Release history · expand details</summary>
 
 ## 更新日志 · Changelog
+
+### v1.7.7 (177) — 2026-12-31
+
+**新增功能**: Redrawed the TGA command dock as a canvas capsule. · Terminal-style intercept animation for commands. · Project discovery card and themed three-project dialog. · Log model v2: channel separation, event codes, unified query. · Dock toggle moved to Appearance. · Original artwork for recommended project icons.
+
+**Improved**: Log noise reduction and per-channel quotas. · Interface and rendering performance. · Settings descriptions audited against real behavior. · Documentation and homepage refresh.
+
+**Fixed**: Intercept \/jmb before local message creation. · Stop suppressing fresh \/jmb. · Dock attach fixed. · Clean \/jmb interception without send-error bubble. · Honor ignored-today in pending scan. · Scope fork host map by exact versionCode. · Isolate account state and make imports and batch recovery safe. · Stop stale batch work and validate cached account rules. · Log page integrity and stability. · Scope automatic recovery to due targets. · Scope reminder evidence, persist progress expiry, isolate server waits and day-bound retry state. · Fence stale callbacks, isolate queue owners and preserve confirmed success. · Gate pending retries on evidence, preserve budgets and reject ambiguous peer replies. · Reject group quote-mismatch fallback. · Scope verdicts to the bound target. · Key dedup by account. · Align newest-gap disambiguation. · Scope hit words to the bound target.
+
+**测试**: Regression suite expanded. · Gates and install verification.
 
 ### v1.7.6 (176) — 2026-12-29
 
@@ -185,29 +183,12 @@ The schedule isn't the only trigger. Opening Telegram, network recovery, and ent
 
 **测试**: Added logic tests and source-level guards.
 
-### v1.7.5 (175) — 2026-12-15
-
-**判定体系**: Reworked sign-in reply verdict to separate sign context from success evidence. · Added reply-association context pass-through across all verdict entry points. · Added a context-release decision for reliable reply association. · Added action-completion as a success evidence class. · Clarified the boundary between acknowledgment and completion; acknowledgment is not treated as success.
-
-**安全守卫**: Preserved and reinforced failure-evidence priority. · Preserved negation, announcement, tutorial, help, and panel filtering. · Strengthened persistence safety gating.
-
-**测试与验证**: Added dedicated tests for trigger-context binding. · Completed on-device verification.
-
-**Telegram 兼容性**: Reworked internal host symbol identification to reduce reliance on a fixed package structure. · Improved the symbol cache with host build fingerprint validation. · Improved automatic retry and recovery after symbol resolution failures. · Added a timeout for host structure parsing and improved exception handling. · Improved compatibility diagnostics for locating issues caused by host version changes.
-
-**多账号管理**: Fixed incorrect account counts in some environments. · Unified the source of truth for real account slots and their statistics. · Improved detection and handling of non-contiguous account slots. · Fixed phantom account entries caused by abnormal account counts reported by the host.
-
-**签到目标与数据展示**: Fixed inconsistency between account statistics and target counts. · Improved data consistency in multi-account scenarios. · Improved account identification and diagnostic information.
-
-**稳定性与测试**: Added host compatibility regression checks. · Improved tests for account identification and candidate matching. · Added checks for safe handling in abnormal scenarios. · Integrated the above checks into the build verification pipeline.
-
 [Full changelog →](https://github.com/wlmosv-png/TGAutoSign/blob/master/CHANGELOG.md)
+
+</details>
 
 ## License
 
-Licensed under **GPLv3**. For personal use with your own accounts.
-Please respect Telegram's Terms of Service and each group's / bot's rules.
+GPLv3. For personal learning and accounts you control. Follow Telegram's terms and each bot/group's rules.
 
----
-
-<p align="center"><sub>Made by wlmosv · <a href="https://github.com/wlmosv-png/TGAutoSign">a star keeps it going</a></sub></p>
+Author **wlmosv** · [Source / Issues](https://github.com/wlmosv-png/TGAutoSign) · [Community](https://t.me/+V2Oyu8pSubs4ZjE0)
